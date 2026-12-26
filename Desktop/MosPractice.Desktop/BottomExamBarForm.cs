@@ -255,6 +255,16 @@ public sealed class BottomExamBarForm : Form
         AppDomain.CurrentDomain.ProcessExit += onProcessExit;
     }
 
+    private void SetLegacyWinFormsChromeVisible(bool visible)
+    {
+        if (_resizeGrip != null) _resizeGrip.Visible = visible;
+        if (_titleBar != null) _titleBar.Visible = visible;
+        if (_tabBar != null) _tabBar.Visible = visible && !_collapsed;
+        if (_contentPanel != null) _contentPanel.Visible = visible && !_collapsed;
+        if (_actionBar != null) _actionBar.Visible = visible && !_collapsed;
+        if (_hintPanel != null && !visible) _hintPanel.Visible = false;
+    }
+
     private async Task InitDockWebViewAsync()
     {
         try
@@ -264,6 +274,7 @@ public sealed class BottomExamBarForm : Form
             Controls.Add(web);
             web.BringToFront();
             _dockWeb = web;
+            SetLegacyWinFormsChromeVisible(false);
 
             var userDataDir = Path.Combine(AppBrand.DataDir, "WebView2CacheDock");
             Directory.CreateDirectory(userDataDir);
@@ -277,6 +288,7 @@ public sealed class BottomExamBarForm : Form
         catch
         {
             try { if (_dockWeb != null) { Controls.Remove(_dockWeb); _dockWeb.Dispose(); _dockWeb = null; } } catch { }
+            SetLegacyWinFormsChromeVisible(true);
         }
     }
 
@@ -918,9 +930,12 @@ public sealed class BottomExamBarForm : Form
         }
 
         int targetH = _collapsed ? S(38) : _expandedHeight;
-        _tabBar.Visible = !_collapsed;
-        _contentPanel.Visible = !_collapsed;
-        _actionBar.Visible = !_collapsed;
+        if (_dockWeb == null)
+        {
+            _tabBar.Visible = !_collapsed;
+            _contentPanel.Visible = !_collapsed;
+            _actionBar.Visible = !_collapsed;
+        }
         _btnCollapse.Text = _collapsed ? "▴" : "▾";
 
         if (_simViewport.HasValue)
@@ -1587,7 +1602,7 @@ public sealed class BottomExamBarForm : Form
             _btnFlag.Text = _flaggedTasks.Contains(key) ? DesktopStrings.T("⚑ Bỏ đánh dấu", "⚑ Unflag") : DesktopStrings.T("⚑ Đánh dấu xem lại", "⚑ Flag for review");
             _btnDone.Text = _doneTasks.Contains(key) ? DesktopStrings.T("✓ Bỏ hoàn thành", "✓ Unmark done") : DesktopStrings.T("✓ Đánh dấu hoàn thành", "✓ Mark complete");
 
-            if (_mode == "training" && _hintOpen)
+            if (_mode == "training" && _hintOpen && _dockWeb == null)
             {
                 _lblHintText.Text = taskHints is { Count: > 0 } ? DesktopStrings.T("Gợi ý: ", "Hint: ") + string.Join(" · ", taskHints) : DesktopStrings.T("Câu này chưa có gợi ý.", "No hint available for this task.");
                 _hintPanel.Visible = true;
