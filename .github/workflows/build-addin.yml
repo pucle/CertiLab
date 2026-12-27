@@ -16,11 +16,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # để tạo/cập nhật Release
+  contents: read
 
 jobs:
+  quality-gate:
+    name: Mandatory Quality Gate before Release
+    uses: ./.github/workflows/ci-cross-os-grader.yml
+
   build:
+    needs: [quality-gate]
     runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # chỉ job publish Release mới có quyền ghi Release
     steps:
       - uses: actions/checkout@v4
 
