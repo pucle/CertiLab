@@ -170,15 +170,18 @@ public sealed class LiveSession : IDisposable
                 PaneHost.EnsureAttachedToActiveWindow();
                 try
                 {
-                    if (prevWb != null && !object.ReferenceEquals(prevWb, wb))
+                    object? prevObj = prevWb;
+                    object? curObj = wb;
+                    if (prevObj != null && !object.ReferenceEquals(prevObj, curObj))
                     {
+                        dynamic prev = prevObj;
                         string prevPath = "";
                         int sheetCount = 0;
-                        try { prevPath = prevWb.Path ?? ""; sheetCount = (int)prevWb.Worksheets.Count; } catch { }
+                        try { prevPath = prev.Path ?? ""; sheetCount = (int)prev.Worksheets.Count; } catch { }
                         if (string.IsNullOrEmpty(prevPath) && sheetCount <= 1)
                         {
-                            try { prevWb.Saved = true; } catch { }
-                            prevWb.Close(false);
+                            try { prev.Saved = true; } catch { }
+                            prev.Close(false);
                             wb?.Activate();
                         }
                     }

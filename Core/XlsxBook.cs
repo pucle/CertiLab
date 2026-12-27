@@ -288,10 +288,10 @@ public sealed class XBook : IDisposable
             if (int.TryParse(xf.A("fillId"), out var flid) && flid >= 0 && flid < fills.Count)
             {
                 var pf = fills[flid].Kids("patternFill").FirstOrDefault();
-                if (string.Equals(pf?.A("patternType"), "solid", StringComparison.OrdinalIgnoreCase))
+                if (pf != null && string.Equals(pf.A("patternType"), "solid", StringComparison.OrdinalIgnoreCase))
                 {
                     s.FillSolid = true;
-                    s.FillColor = ResolveColor(pf!.Kids("fgColor").FirstOrDefault()) ?? ResolveColor(pf.Kids("bgColor").FirstOrDefault());
+                    s.FillColor = ResolveColor(pf.Kids("fgColor").FirstOrDefault()) ?? ResolveColor(pf.Kids("bgColor").FirstOrDefault());
                 }
             }
             if (int.TryParse(xf.A("borderId"), out var bid) && bid >= 0 && bid < borders.Count)

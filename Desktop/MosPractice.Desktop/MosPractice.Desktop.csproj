@@ -29,7 +29,10 @@
   <ItemGroup>
     <EmbeddedResource Include="ui\**\*.html" />
   </ItemGroup>
+  <!-- Root-cause fix for MSB3277: WinForms-only project does not use WebView2 WPF assembly (which pulls WindowsBase 5.0.0.0) -->
+  <Target Name="RemoveUnusedWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>
-
-
-

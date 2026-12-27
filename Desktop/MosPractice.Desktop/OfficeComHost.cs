@@ -118,17 +118,18 @@ public sealed class OfficeComHost : IDisposable
 
     private void TagDocumentWithSessionId(dynamic? doc, string tag)
     {
-        if (doc == null || string.IsNullOrWhiteSpace(tag)) return;
+        if (doc is not object docObj || string.IsNullOrWhiteSpace(tag)) return;
+        dynamic targetDoc = docObj;
         try
         {
-            dynamic props = doc.CustomDocumentProperties;
+            dynamic props = targetDoc.CustomDocumentProperties;
             try { props["MosPracticeSessionId"].Value = tag; }
             catch
             {
                 // msoPropertyTypeString = 4
                 props.Add("MosPracticeSessionId", false, 4, tag);
             }
-            try { doc.Saved = true; } catch { }
+            try { targetDoc.Saved = true; } catch { }
         }
         catch { /* non-fatal if read-only */ }
     }
@@ -254,8 +255,12 @@ public sealed class OfficeComHost : IDisposable
                 // If Excel is in xlCalculationManual (-4135), recalculate gently so cached formula values are fresh
                 try
                 {
-                    if (_app != null && (int)_app.Calculation == -4135)
-                        _app.Calculate();
+                    if (_app is object appObj)
+                    {
+                        dynamic app = appObj;
+                        if ((int)app.Calculation == -4135)
+                            app.Calculate();
+                    }
                 }
                 catch { }
                 _doc.SaveCopyAs(destinationPath);
