@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from auth import require_user
@@ -23,6 +23,7 @@ from mos_objectives import (
     compute_recency_weighted_mastery,
     normalize_objective,
 )
+from security_utils import lookup_idempotency, save_idempotency
 from storage import build_object_key, get_storage
 
 router = APIRouter(tags=["attempts-phase4"])
@@ -225,8 +226,12 @@ def list_mos_objectives(app: str | None = Query(default=None)):
 
 
 @router.post("/api/attempts/start")
-def start_attempt(body: StartAttemptBody, user: dict = Depends(require_user)):
+def start_attempt(body: StartAttemptBody, request: Request, user: dict = Depends(require_user)):
     db = _db()
+    idem_key = request.headers.get("Idempotency-Key")
+    cached = lookup_idempotency(db, user["id"], "/api/attempts/start", idem_key)
+    if cached is not None:
+        return cached
     app = body.app.strip().lower()
     if app not in ("excel", "word", "powerpoint"):
         raise HTTPException(400, "Môn không hợp lệ (excel | word | powerpoint)")
@@ -251,7 +256,7 @@ def start_attempt(body: StartAttemptBody, user: dict = Depends(require_user)):
         ),
     )
     db.commit()
-    return {
+    resp = {
         "attemptId": aid,
         "app": app,
         "examId": body.examId,
@@ -261,6 +266,8 @@ def start_attempt(body: StartAttemptBody, user: dict = Depends(require_user)):
         "taskIds": body.taskIds,
         "startedAt": now,
     }
+    save_idempotency(db, user["id"], "/api/attempts/start", idem_key, resp)
+    return resp
 
 
 @router.get("/api/attempts/saved")

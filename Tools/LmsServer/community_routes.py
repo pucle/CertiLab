@@ -4,8 +4,10 @@ Exam Library & Ratings, Q&A Discussions with Moderation, and Full Account Deleti
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -456,8 +458,9 @@ def delete_my_account(req: DeleteAccountReq, user=Depends(require_user)):
     uid = _uid(user)
 
     # 1. Collect & delete all Backblaze B2 / object storage artifacts for this user
-    priv_store = get_storage()
-    pub_store = get_public_storage()
+    data_dir = Path(os.environ.get("LMS_DATA", "data"))
+    priv_store = get_storage(data_dir)
+    pub_store = get_public_storage(data_dir)
     b2_keys: list[str] = []
     try:
         snap_rows = db.fetchall("SELECT snapshot_key, checks_archive_key FROM attempts WHERE user_id=?", (uid,))

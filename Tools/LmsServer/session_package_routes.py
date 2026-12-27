@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from addin_routes import public_server_url
 from auth import issue_token, require_user
 from db import DbConn, get_db
+from security_utils import lookup_idempotency, save_idempotency
 
 router = APIRouter(tags=["desktop-integration"])
 
@@ -415,10 +416,15 @@ class SyncSessionResultBody(BaseModel):
 
 
 @router.post("/api/sessions/{attempt_id}/sync-result")
-def sync_session_result(attempt_id: str, body: SyncSessionResultBody, user: dict = Depends(require_user)):
-    """Idempotent submission sync from MosPractice.Desktop / Add-in -> updates Saved Tests -> Completed Tests, Radar & Streak."""
+def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: Request, user: dict = Depends(require_user)):
+    """Idempotent atomic submission sync from Desktop / Add-in -> updates Saved Tests -> Completed Tests, Radar & Streak."""
     db = _db()
     uid = _uid(user)
+    idem_key = request.headers.get("Idempotency-Key")
+    cached = lookup_idempotency(db, uid, f"/api/sessions/{attempt_id}/sync-result", idem_key)
+    if cached is not None:
+        return {**cached, "idempotent": True}
+
     row = db.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,))
     if not row:
         raise HTTPException(404, "Không tìm thấy phiên làm bài.")
@@ -447,14 +453,24 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, user: dict
     st_cur["reportTasks"] = [t.model_dump() for t in body.tasks]
     st_cur["lastSyncAt"] = now
 
-    db.execute(
+    # Atomic state transition prevents TOCTOU duplicate task_results under concurrent retries
+    cur = db.execute(
         """UPDATE attempts
            SET status = 'submitted', score_1000 = ?, passed = ?,
                earned_points = ?, max_points = ?, elapsed_seconds = ?,
                state_json = ?, updated_at = ?, submitted_at = ?
-           WHERE id = ?""",
+           WHERE id = ? AND status != 'submitted'""",
         (body.score1000, passed, body.earnedPoints, max(1.0, body.maxPoints), max(0, body.elapsedSeconds), json.dumps(st_cur, ensure_ascii=False), now, now, attempt_id),
     )
+    if getattr(cur, "rowcount", 1) == 0:
+        latest = db.fetchone("SELECT score_1000, passed FROM attempts WHERE id = ?", (attempt_id,)) or row
+        return {
+            "ok": True,
+            "idempotent": True,
+            "attemptId": attempt_id,
+            "score1000": int(latest["score_1000"] or 0),
+            "passed": bool(latest["passed"]),
+        }
 
     for t in body.tasks:
         tr_id = "tr_" + uuid.uuid4().hex[:12]
@@ -492,13 +508,15 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, user: dict
                 )
 
     db.commit()
-    return {
+    resp = {
         "ok": True,
         "idempotent": False,
         "attemptId": attempt_id,
         "score1000": body.score1000,
         "passed": bool(passed),
     }
+    save_idempotency(db, uid, f"/api/sessions/{attempt_id}/sync-result", idem_key, resp)
+    return resp
 
 
 @router.get("/api/sessions/{attempt_id}/report")

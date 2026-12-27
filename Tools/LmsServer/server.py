@@ -22,15 +22,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from auth import decode_token, ensure_bootstrap_admin
 from db import get_db
 from grader_bridge import regrade_submission_detailed
 from migrate import upgrade
 from mos_objectives import seed_mos_objectives
+from security_utils import ClassroomRateLimiter, sanitize_for_log
 from storage import get_storage
 
 DATA = Path(os.environ.get("LMS_DATA", "data"))
@@ -88,59 +91,82 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=512)
 
-# Lightweight bounded per-IP rate limiter & structured request observability (Render Free safe)
-_RATE_LIMIT_PER_MIN = max(30, int(os.environ.get("RATE_LIMIT_PER_MIN", "240")))
+# Classroom-safe rate limiter & structured redacted request observability (Prompt 5)
 _SLOW_REQ_MS = max(100.0, float(os.environ.get("SLOW_REQUEST_MS", "500")))
-_rate_buckets: dict[str, deque[float]] = {}
-_rate_lock = threading.Lock()
+_rate_limiter = ClassroomRateLimiter()
 _perf_log = logging.getLogger("mospractice.perf")
+
+
+def _cors_headers_for(request: Request) -> dict[str, str]:
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if origin and (origin in cors_origins or (cors_origin_regex and re.fullmatch(cors_origin_regex, origin))):
+        return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Vary": "Origin"}
+    return {}
 
 
 @app.middleware("http")
 async def _observability_and_rate_limit(request: Request, call_next):
     path = request.url.path
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
-    if path not in ("/healthz", "/readyz") and request.method != "OPTIONS":
-        ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
-        now = time.monotonic()
-        with _rate_lock:
-            if len(_rate_buckets) > 2000:
-                _rate_buckets.clear()
-            dq = _rate_buckets.setdefault(ip, deque())
-            cutoff = now - 60.0
-            while dq and dq[0] < cutoff:
-                dq.popleft()
-            if len(dq) >= _RATE_LIMIT_PER_MIN:
-                return JSONResponse(
-                    {"detail": "Bạn thao tác quá nhanh. Vui lòng đợi vài giây rồi thử lại."},
-                    status_code=429,
-                    headers={"Retry-After": "10", "X-Request-ID": req_id},
-                )
-            dq.append(now)
+    request.state.request_id = req_id
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
+
+    if path not in ("/health", "/healthz", "/readyz") and request.method != "OPTIONS":
+        allowed, retry_after, reason = _rate_limiter.check_before_request(ip, path)
+        if not allowed:
+            return JSONResponse(
+                {"detail": reason, "request_id": req_id},
+                status_code=429,
+                headers={"Retry-After": str(retry_after), "X-Request-ID": req_id, **_cors_headers_for(request)},
+            )
 
     t0 = time.perf_counter()
     response = await call_next(request)
     dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    if path not in ("/health", "/healthz", "/readyz") and request.method != "OPTIONS":
+        _rate_limiter.record_after_response(ip, path, response.status_code)
+
     response.headers["X-Request-ID"] = req_id
     response.headers["X-Response-Time-Ms"] = str(dur_ms)
     if dur_ms >= _SLOW_REQ_MS:
-        _perf_log.warning("slow_request req_id=%s method=%s path=%s status=%d duration_ms=%.1f", req_id, request.method, path, response.status_code, dur_ms)
+        entry = sanitize_for_log({"event": "slow_request", "request_id": req_id, "method": request.method, "path": path, "status": response.status_code, "duration_ms": dur_ms})
+        _perf_log.warning("%s", json.dumps(entry, ensure_ascii=False))
     return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error_with_request_id(request: Request, exc: StarletteHTTPException):
+    req_id = getattr(request.state, "request_id", None) or request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    headers = {"X-Request-ID": req_id, **_cors_headers_for(request)}
+    if exc.headers:
+        headers.update(exc.headers)
+    return JSONResponse(
+        {"detail": exc.detail, "request_id": req_id},
+        status_code=exc.status_code,
+        headers=headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_with_request_id(request: Request, exc: RequestValidationError):
+    req_id = getattr(request.state, "request_id", None) or request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    return JSONResponse(
+        {"detail": exc.errors(), "request_id": req_id},
+        status_code=422,
+        headers={"X-Request-ID": req_id, **_cors_headers_for(request)},
+    )
 
 
 @app.exception_handler(Exception)
 async def _unhandled_error(request: Request, exc: Exception):
     """Lỗi 500 chưa được bắt đi ra ngoài middleware CORS nên KHÔNG có header CORS: trình duyệt chỉ báo "Failed to fetch"
-    dù CORS cấu hình đúng và che mất lỗi thật. Trả JSON kèm header CORS để web hiện được thông báo."""
-    logging.getLogger("server").exception("Lỗi chưa xử lý: %s %s", request.method, request.url.path)
-    headers: dict[str, str] = {}
-    origin = (request.headers.get("origin") or "").rstrip("/")
-    if origin and (origin in cors_origins or (cors_origin_regex and re.fullmatch(cors_origin_regex, origin))):
-        headers = {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Vary": "Origin"}
+    dù CORS cấu hình đúng và che mất lỗi thật. Trả JSON kèm header CORS + request_id để tra cứu log."""
+    req_id = getattr(request.state, "request_id", None) or request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    logging.getLogger("server").exception("unhandled_error req_id=%s method=%s path=%s", req_id, request.method, request.url.path)
     return JSONResponse(
-        {"detail": "Lỗi máy chủ nội bộ. Hãy thử lại; nếu lặp lại, báo giáo viên kèm giờ xảy ra lỗi."},
+        {"detail": "Lỗi máy chủ nội bộ. Hãy thử lại; nếu lặp lại, báo giáo viên kèm mã yêu cầu.", "request_id": req_id},
         status_code=500,
-        headers=headers,
+        headers={"X-Request-ID": req_id, **_cors_headers_for(request)},
     )
 
 
