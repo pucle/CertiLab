@@ -34,6 +34,11 @@ internal static class Program
             Environment.ExitCode = DockStabilitySelfTest.RunAll();
             return;
         }
+        if (args.Any(a => a.Equals("--self-test-webview", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = WebViewSmokeSelfTest.RunAll();
+            return;
+        }
 
         for (int i = 0; i < args.Length - 1; i++)
         {
