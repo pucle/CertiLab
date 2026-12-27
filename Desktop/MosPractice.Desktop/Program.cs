@@ -39,6 +39,11 @@ internal static class Program
             Environment.ExitCode = WebViewSmokeSelfTest.RunAll();
             return;
         }
+        if (args.Any(a => a.Equals("--self-test-resilience", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = ResilienceSelfTest.RunAll();
+            return;
+        }
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -215,6 +220,7 @@ internal static class Program
 
             bool useLegacyUi = args.Any(a => a.Equals("--legacy-ui", StringComparison.OrdinalIgnoreCase));
             LoadedExamPackage? launchPackage = null;
+            (RecoveryManifest Manifest, string DocumentPath)? launchRecovery = null;
             while (true)
             {
                 if (standaloneNoArgs)
@@ -231,6 +237,7 @@ internal static class Program
                             mode = webHome.LaunchMode;
                             launchUri = webHome.LaunchUri;
                             launchPackage = webHome.LaunchPackage;
+                            launchRecovery = webHome.LaunchRecovery;
                             forceDark = webHome.LaunchDark;
                             standaloneNoArgs = false;
                         }
@@ -255,7 +262,13 @@ internal static class Program
                 }
 
                 mainBar = new BottomExamBarForm(examPath, mode, lockedHost, forceDark, dock, simViewport, simDpi, launchUri, simulateUpdate, forceAppBar, postUpdateVerifyVersion);
-                if (launchPackage != null)
+                if (launchRecovery.HasValue)
+                {
+                    var recToLoad = launchRecovery.Value;
+                    mainBar.Shown += (_, _) => mainBar.BeginInvoke(() => mainBar.RestoreFromRecovery(recToLoad.Manifest, recToLoad.DocumentPath));
+                    launchRecovery = null;
+                }
+                else if (launchPackage != null)
                 {
                     var pkgToLoad = launchPackage;
                     mainBar.Shown += (_, _) => mainBar.BeginInvoke(() => mainBar.LoadExamPackage(pkgToLoad));

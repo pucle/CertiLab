@@ -22,10 +22,11 @@ public sealed class SavedAuthSession
 /// </summary>
 public static class SecureAuthStore
 {
-    private static readonly string AppDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice");
+    private static readonly string AppDir = AppBrand.DataDir;
+    private static readonly string LegacyAppDir = AppBrand.LegacyMosPracticeDir;
     private static readonly string AuthPath = Path.Combine(AppDir, "auth.dpapi");
-    private static readonly string ServerTxtPath = Path.Combine(AppDir, "App", "lms-server.txt");
+    private static readonly string LegacyAuthPath = Path.Combine(LegacyAppDir, "auth.dpapi");
+    private static readonly string ServerTxtPath = Path.Combine(LegacyAppDir, "App", "lms-server.txt");
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     [StructLayout(LayoutKind.Sequential)]
@@ -100,14 +101,19 @@ public static class SecureAuthStore
     {
         try
         {
-            if (File.Exists(AuthPath))
+            var path = File.Exists(AuthPath) ? AuthPath : (File.Exists(LegacyAuthPath) ? LegacyAuthPath : "");
+            if (!string.IsNullOrEmpty(path))
             {
-                var plain = Unprotect(File.ReadAllBytes(AuthPath));
+                var plain = Unprotect(File.ReadAllBytes(path));
                 var session = JsonSerializer.Deserialize<SavedAuthSession>(Encoding.UTF8.GetString(plain));
                 if (session != null)
                 {
                     if (string.IsNullOrWhiteSpace(session.ServerUrl))
                         session.ServerUrl = ResolveDefaultServerUrl();
+                    if (path == LegacyAuthPath && !File.Exists(AuthPath))
+                    {
+                        try { Save(session); } catch { }
+                    }
                     return session;
                 }
             }
@@ -120,12 +126,15 @@ public static class SecureAuthStore
     {
         Directory.CreateDirectory(AppDir);
         var plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(session));
-        File.WriteAllBytes(AuthPath, Protect(plain));
+        var tmp = AuthPath + ".tmp";
+        File.WriteAllBytes(tmp, Protect(plain));
+        File.Move(tmp, AuthPath, overwrite: true);
     }
 
     public static void Logout()
     {
         try { if (File.Exists(AuthPath)) File.Delete(AuthPath); } catch { }
+        try { if (File.Exists(LegacyAuthPath)) File.Delete(LegacyAuthPath); } catch { }
     }
 
     public static async Task<SavedAuthSession> LoginAsync(string serverUrl, string usernameOrCode, string password, bool isStudentMssv)
@@ -187,16 +196,34 @@ public static class SecureAuthStore
         return destFile;
     }
 
+    public static async Task<ExamEngine.ApiResponse> SyncResultDetailedAsync(
+        SavedAuthSession session,
+        string attemptId,
+        object payload,
+        string examTitle = "",
+        int score1000 = 0)
+    {
+        if (!session.IsSignedIn || string.IsNullOrWhiteSpace(attemptId))
+            return new ExamEngine.ApiResponse(false, 0, "", "Chưa đăng nhập hoặc thiếu mã lượt làm.");
+        var path = $"/api/sessions/{Uri.EscapeDataString(attemptId)}/sync-result";
+        var idemKey = $"sync:{session.UserId}:{attemptId}";
+        return await ExamEngine.ApiClient.Shared.PostJsonAsync(
+            session.ServerUrl,
+            path,
+            payload,
+            bearerToken: session.Token,
+            idempotencyKey: idemKey,
+            queueOnFailure: true,
+            userId: session.UserId,
+            attemptId: attemptId,
+            examTitle: examTitle,
+            score1000: score1000).ConfigureAwait(false);
+    }
+
     public static async Task<bool> SyncResultAsync(SavedAuthSession session, string attemptId, object payload)
     {
-        if (!session.IsSignedIn || string.IsNullOrWhiteSpace(attemptId)) return false;
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{session.ServerUrl.TrimEnd('/')}/api/sessions/{Uri.EscapeDataString(attemptId)}/sync-result")
-        {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
-        };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
-        using var resp = await Http.SendAsync(req);
-        return resp.IsSuccessStatusCode;
+        var resp = await SyncResultDetailedAsync(session, attemptId, payload).ConfigureAwait(false);
+        return resp.Ok;
     }
 
     private static string ExtractError(string raw)

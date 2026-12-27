@@ -19,13 +19,17 @@ public sealed class CertiLabWebHomeForm : Form
     public string LaunchMode { get; private set; } = "training";
     public string? LaunchUri { get; private set; }
     public LoadedExamPackage? LaunchPackage { get; private set; }
+    public (RecoveryManifest Manifest, string DocumentPath)? LaunchRecovery { get; private set; }
     public bool LaunchDark { get; private set; }
 
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
+    private readonly AutoSnapshotManager _snapshotMgr = new();
     private readonly string _serverUrl;
     private SavedAuthSession _auth;
     private bool _webReady;
     private bool _isDark;
+    private bool _isSyncing;
+    private string _syncBannerMsg = "";
 
     private static string HistoryPath => Path.Combine(AppBrand.DataDir, "history.jsonl");
     private static string SavedSessionPath => Path.Combine(AppBrand.DataDir, "saved-session.json");
@@ -49,9 +53,14 @@ public sealed class CertiLabWebHomeForm : Form
         Shown += async (_, _) =>
         {
             ApiClient.Shared.WakeStatusChanged += OnWakeStatusChanged;
+            ApiClient.Shared.PendingQueueChanged += OnPendingQueueChanged;
             await InitWebViewAsync();
         };
-        FormClosed += (_, _) => ApiClient.Shared.WakeStatusChanged -= OnWakeStatusChanged;
+        FormClosed += (_, _) =>
+        {
+            ApiClient.Shared.WakeStatusChanged -= OnWakeStatusChanged;
+            ApiClient.Shared.PendingQueueChanged -= OnPendingQueueChanged;
+        };
     }
 
     private async Task InitWebViewAsync()
@@ -136,22 +145,86 @@ public sealed class CertiLabWebHomeForm : Form
                     ApiClient.Shared.OfflineMode = false;
                     ApiClient.Shared.WarmUpInBackground(_serverUrl);
                     break;
+                case "syncNow":
+                    _ = SyncPendingQueueAsync(forceNow: true);
+                    break;
+                case "recoverCrash":
+                    var rec = _snapshotMgr.TryFindLatestValid(_auth.UserId);
+                    if (rec.HasValue)
+                    {
+                        LaunchRecovery = rec.Value;
+                        LaunchExamPath = rec.Value.Manifest.ExamPath;
+                        LaunchApp = rec.Value.Manifest.AppKind;
+                        LaunchMode = rec.Value.Manifest.Mode;
+                        LaunchDark = _isDark;
+                        DialogResult = DialogResult.OK;
+                        Close();
+                    }
+                    break;
             }
         }
         catch { }
     }
 
+    private void OnPendingQueueChanged()
+    {
+        if (!_webReady || IsDisposed || !IsHandleCreated) return;
+        BeginInvoke(PushState);
+    }
+
+    private async Task SyncPendingQueueAsync(bool forceNow)
+    {
+        if (_isSyncing || !_auth.IsSignedIn)
+        {
+            if (!_auth.IsSignedIn)
+            {
+                _syncBannerMsg = "Vui lòng đăng nhập để đồng bộ các bài đang chờ lên LMS.";
+                PushState();
+            }
+            return;
+        }
+        _isSyncing = true;
+        _syncBannerMsg = "Đang gửi bài chờ lên LMS...";
+        PushState();
+        try
+        {
+            var res = await ApiClient.Shared.FlushPendingPostsDetailedAsync(_auth.Token, _auth.UserId, forceNow: forceNow);
+            if (res.Sent > 0 && res.Remaining == 0)
+                _syncBannerMsg = $"✓ Đã đồng bộ thành công {res.Sent} bài lên LMS.";
+            else if (res.Sent > 0)
+                _syncBannerMsg = $"✓ Đã gửi {res.Sent} bài, còn {res.Remaining} bài chờ gửi.";
+            else if (res.Failed > 0)
+                _syncBannerMsg = $"⚠ Lỗi đồng bộ: {res.LastError ?? "Kiểm tra kết nối mạng"}";
+            else
+                _syncBannerMsg = "";
+        }
+        catch (Exception ex)
+        {
+            _syncBannerMsg = $"⚠ Lỗi đồng bộ: {ex.Message}";
+        }
+        finally
+        {
+            _isSyncing = false;
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(PushState);
+        }
+    }
+
     private void OnWakeStatusChanged(BackendWakeStatus st)
     {
         if (!_webReady || IsDisposed || !IsHandleCreated) return;
-        BeginInvoke(() => SendJson(new
+        BeginInvoke(() =>
         {
-            type = "wake",
-            isAwake = st.IsAwake,
-            isOffline = st.IsOffline,
-            failed = st.Failed,
-            message = st.Message
-        }));
+            SendJson(new
+            {
+                type = "wake",
+                isAwake = st.IsAwake,
+                isOffline = st.IsOffline,
+                failed = st.Failed,
+                message = st.Message
+            });
+            if (st.IsAwake && _auth.IsSignedIn && ApiClient.GetPendingItems(_auth.UserId).Count > 0)
+                _ = SyncPendingQueueAsync(forceNow: false);
+        });
     }
 
     private void SendJson(object obj)
@@ -164,12 +237,42 @@ public sealed class CertiLabWebHomeForm : Form
     private void PushState()
     {
         bool hasSaved = TryLoadSavedSession(out var savedPath, out var savedApp, out var savedMode);
+        var pending = ApiClient.GetPendingItems(_auth.UserId).Select(p => new
+        {
+            id = p.Id,
+            examTitle = string.IsNullOrWhiteSpace(p.ExamTitle) ? p.AttemptId : p.ExamTitle,
+            score1000 = p.Score1000,
+            status = _isSyncing ? "syncing" : p.Status,
+            retryCount = p.RetryCount,
+            lastError = p.LastError,
+            queuedAtUtc = p.QueuedAtUtc
+        }).ToList();
+
+        var rec = _snapshotMgr.TryFindLatestValid(_auth.UserId);
+        object? recoveryInfo = rec.HasValue
+            ? new
+            {
+                examTitle = string.IsNullOrWhiteSpace(rec.Value.Manifest.ExamTitle) ? rec.Value.Manifest.ExamId : rec.Value.Manifest.ExamTitle,
+                app = rec.Value.Manifest.AppKind,
+                mode = rec.Value.Manifest.Mode,
+                remainingSec = rec.Value.Manifest.RemainingSeconds,
+                elapsedSec = rec.Value.Manifest.ElapsedSeconds,
+                projIdx = rec.Value.Manifest.ProjectIndex + 1,
+                savedAtUtc = rec.Value.Manifest.SavedAtUtc
+            }
+            : null;
+
         var payload = new
         {
             userName = _auth.IsSignedIn ? _auth.DisplayName : "Đăng nhập",
+            userSignedIn = _auth.IsSignedIn,
             dark = _isDark,
             hasSavedSession = hasSaved,
             savedSessionLabel = hasSaved ? $"{Path.GetFileNameWithoutExtension(savedPath)} · {savedApp.ToUpperInvariant()} · {savedMode}" : "",
+            isSyncing = _isSyncing,
+            syncBannerMsg = _syncBannerMsg,
+            pendingSync = pending,
+            recovery = recoveryInfo,
             exams = LoadCatalog(),
             history = LoadRecentHistory()
         };

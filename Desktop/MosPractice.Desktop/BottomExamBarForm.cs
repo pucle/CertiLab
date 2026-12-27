@@ -85,6 +85,9 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     public bool ReturnToHomeRequested { get; private set; }
     private readonly SnapshotHashCache _hashCache = new();
+    private readonly AutoSnapshotManager _snapshotMgr = new();
+    private bool _recoveredAfterCrash;
+    private int _recoveryCount;
     private bool _autoGradeEnabled;
     private ToolStripMenuItem? _miAutoGrade;
     private Button _btnHome = null!;
@@ -166,7 +169,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
         _workRoot = Path.Combine(Path.GetTempPath(), "MosPracticeDesktop", Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_workRoot);
-        var appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice");
+        var appDataDir = AppBrand.DataDir;
         Directory.CreateDirectory(appDataDir);
         _prefsPath = Path.Combine(appDataDir, "desktop-prefs.json");
         _sessionPath = Path.Combine(appDataDir, "saved-session.json");
@@ -1451,6 +1454,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     private void MoveTask(int delta)
     {
         if (_exam == null) return;
+        TryAutoSnapshot("task_switch");
         int maxTab = _exam.Projects[_projIdx].Tasks.Count;
         _activeTab = Math.Clamp(_activeTab + delta, 0, maxTab);
         _hintOpen = false;
@@ -1552,16 +1556,9 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         string msg = $"Dự án {_projIdx + 1}/{_exam.Projects.Count} ({proj.Title}):\n• Đã đánh dấu hoàn thành: {done}/{proj.Tasks.Count}\n• Chưa hoàn thành: {untouched}\n• Đánh dấu xem lại: {flagged}\n\nXác nhận nộp project này?";
         if (MessageBox.Show(this, msg, "Nộp project", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
-        // Snapshot current project file before moving on
-        try
-        {
-            var ext = Path.GetExtension(_projectWorkFiles[proj.Id]);
-            var finalSnap = Path.Combine(_workRoot, $"submitted_{proj.Id}{ext}");
-            if (_office.IsOpen) _office.SaveSnapshot(finalSnap);
-            else if (File.Exists(_projectWorkFiles[proj.Id])) File.Copy(_projectWorkFiles[proj.Id], finalSnap, true);
-            _submittedProjectSnapshots[proj.Id] = finalSnap;
-        }
-        catch { }
+        // Snapshot current project file before moving on (never silently drop live Office edits!)
+        if (!CaptureProjectFinalSnapshot(proj, interactiveOnError: true))
+            return;
         SaveSessionProgress();
 
         if (_projIdx + 1 < _exam.Projects.Count)
@@ -1572,12 +1569,123 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             BuildTabs();
             OpenProjectInOffice(_projIdx, resetStarter: true);
             RefreshContent();
+            TryAutoSnapshot("project_switch");
         }
         else
         {
             _clock.Stop();
             ShowFinalReport1000();
         }
+    }
+
+    private string CurrentRecoveryKey() =>
+        !string.IsNullOrWhiteSpace(_activeAttemptId) ? _activeAttemptId : (_exam?.Id ?? "session");
+
+    private bool CaptureProjectFinalSnapshot(ProjectDef proj, bool interactiveOnError)
+    {
+        if (!_projectWorkFiles.TryGetValue(proj.Id, out var workFile)) return true;
+        var ext = Path.GetExtension(workFile);
+        var finalSnap = Path.Combine(_workRoot, $"submitted_{proj.Id}{ext}");
+        try
+        {
+            if (_office.IsOpen) _office.SaveSnapshot(finalSnap);
+            else if (File.Exists(workFile)) File.Copy(workFile, finalSnap, true);
+            _submittedProjectSnapshots[proj.Id] = finalSnap;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (!interactiveOnError)
+            {
+                try { if (File.Exists(workFile)) { File.Copy(workFile, finalSnap, true); _submittedProjectSnapshots[proj.Id] = finalSnap; } } catch { }
+                return true;
+            }
+            var friendly = FriendlyComErrorMapper.ToVietnamese(ex);
+            var retry = MessageBox.Show(
+                this,
+                $"Không thể chụp bài làm trực tiếp từ Office ({friendly}).\n\nHãy nhấn Enter/Esc trong Office để thoát ô đang sửa rồi bấm Retry (Thử lại), hoặc Cancel để quay lại bài làm.",
+                "Chưa chụp được bài làm",
+                MessageBoxButtons.RetryCancel,
+                MessageBoxIcon.Warning);
+            if (retry == DialogResult.Retry)
+                return CaptureProjectFinalSnapshot(proj, interactiveOnError: true);
+            return false;
+        }
+    }
+
+    private void TryAutoSnapshot(string reason)
+    {
+        if (_exam == null || _projIdx < 0 || _projIdx >= _exam.Projects.Count) return;
+        var proj = _exam.Projects[_projIdx];
+        if (!_projectWorkFiles.TryGetValue(proj.Id, out var workFile)) return;
+        var manifest = new RecoveryManifest
+        {
+            UserId = _auth.UserId,
+            AttemptId = _activeAttemptId,
+            ExamId = _exam.Id,
+            ExamTitle = _exam.Title,
+            ExamPath = _currentExamPath,
+            AppKind = _appKind,
+            Mode = _mode,
+            ProjectId = proj.Id,
+            ProjectIndex = _projIdx,
+            ActiveTab = _activeTab,
+            ElapsedSeconds = _elapsedSec,
+            RemainingSeconds = _remainingSec,
+            FlaggedTasks = _flaggedTasks.ToArray(),
+            DoneTasks = _doneTasks.ToArray(),
+            RecoveryCount = _recoveryCount,
+            RecoveredAfterCrash = _recoveredAfterCrash
+        };
+        var res = _snapshotMgr.SaveAtomicSnapshot(
+            CurrentRecoveryKey(),
+            workFile,
+            manifest,
+            customWriter: _office.IsOpen ? (tmpPath => _office.SaveSnapshot(tmpPath)) : null);
+        if (!res.Ok && !string.IsNullOrWhiteSpace(res.ErrorMessage) && reason == "timer")
+        {
+            _lblInlineFeedback.Text = $"⚠ {res.ErrorMessage}";
+            _lblInlineFeedback.ForeColor = SubjectTheme.GetTokens(_appKind, _isDark).StatusWarn;
+        }
+    }
+
+    public void RestoreFromRecovery(RecoveryManifest m, string recoveredDocPath)
+    {
+        if (!string.IsNullOrWhiteSpace(m.ExamPath) && File.Exists(m.ExamPath))
+            LoadExam(m.ExamPath);
+        if (_exam == null) return;
+
+        _activeAttemptId = m.AttemptId;
+        _mode = m.Mode;
+        _projIdx = Math.Clamp(m.ProjectIndex, 0, Math.Max(0, _exam.Projects.Count - 1));
+        _activeTab = Math.Max(0, m.ActiveTab);
+        _elapsedSec = Math.Max(0, m.ElapsedSeconds);
+        // CRITICAL (Prompt 6): Never reset Testing countdown clock on crash recovery!
+        if (_mode == "testing" && m.RemainingSeconds > 0)
+            _remainingSec = m.RemainingSeconds;
+        _recoveredAfterCrash = true;
+        _recoveryCount = m.RecoveryCount + 1;
+
+        _flaggedTasks.Clear();
+        foreach (var f in m.FlaggedTasks) _flaggedTasks.Add(f);
+        _doneTasks.Clear();
+        foreach (var d in m.DoneTasks) _doneTasks.Add(d);
+
+        var proj = _exam.Projects[_projIdx];
+        if (_projectWorkFiles.TryGetValue(proj.Id, out var targetWork) && File.Exists(recoveredDocPath))
+        {
+            try
+            {
+                _office.CloseDocument();
+                File.Copy(recoveredDocPath, targetWork, overwrite: true);
+                OpenProjectInOffice(_projIdx, resetStarter: false);
+            }
+            catch { }
+        }
+        BuildTabs();
+        RefreshContent();
+        _lblInlineFeedback.Text = $"✓ Đã khôi phục bài sau sự cố (lần {_recoveryCount})";
+        PushDockStateToWebView();
     }
 
     private async void ShowFinalReport1000()
@@ -1587,32 +1695,51 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             _exam, _appKind, _mode, _activeAttemptId, _elapsedSec,
             _submittedProjectSnapshots, _projectWorkFiles, _flaggedTasks, _doneTasks);
 
-        string syncNote = "";
+        string syncNote = "Đã lưu kết quả trên máy (chế độ cục bộ).";
         string webReportUrl = "";
         if (!string.IsNullOrWhiteSpace(_activeAttemptId) && _auth.IsSignedIn)
         {
             try
             {
-                bool ok = await SecureAuthStore.SyncResultAsync(_auth, _activeAttemptId, new
+                var syncResp = await SecureAuthStore.SyncResultDetailedAsync(
+                    _auth,
+                    _activeAttemptId,
+                    new
+                    {
+                        score1000 = eval.Score1000,
+                        earnedPoints = eval.Earned,
+                        maxPoints = eval.Max,
+                        elapsedSeconds = _elapsedSec,
+                        recoveredAfterCrash = _recoveredAfterCrash,
+                        recoveryCount = _recoveryCount,
+                        tasks = eval.TaskPayload
+                    },
+                    examTitle: _exam.Title,
+                    score1000: eval.Score1000);
+                if (syncResp.Ok)
                 {
-                    score1000 = eval.Score1000,
-                    earnedPoints = eval.Earned,
-                    maxPoints = eval.Max,
-                    elapsedSeconds = _elapsedSec,
-                    tasks = eval.TaskPayload
-                });
-                if (ok)
-                {
-                    syncNote = "Đã đồng bộ kết quả về tài khoản Web.";
+                    syncNote = "✓ Đã gửi kết quả lên LMS.";
                     webReportUrl = $"{AppBrand.ResolveWebBaseUrl()}/ket-qua/{Uri.EscapeDataString(_activeAttemptId)}";
                 }
+                else if (syncResp.QueuedOffline)
+                {
+                    syncNote = "⏳ Chờ gửi — đã lưu an toàn vào hàng đợi trên máy, sẽ tự đồng bộ khi có mạng.";
+                }
+                else
+                {
+                    syncNote = $"⚠ Lỗi đồng bộ ({syncResp.Error ?? "không rõ"}) — mở Trang chủ để bấm Đồng bộ ngay.";
+                }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                syncNote = $"⚠ Lỗi đồng bộ ({ex.Message}) — bài đã được lưu cục bộ.";
+            }
         }
 
-        // Persist local history.jsonl
-        var histPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "history.jsonl");
+        // Persist local history.jsonl into unified AppBrand.DataDir so CertiLabWebHomeForm always sees it
+        var histPath = Path.Combine(AppBrand.DataDir, "history.jsonl");
         ExamGradingWorkflow.AppendLocalHistory(histPath, _appKind, _exam, _mode, eval.Score1000, eval.Passed, _elapsedSec);
+        _snapshotMgr.ClearSession(CurrentRecoveryKey());
 
         // Assignment mode: export submission .zip (snapshot + result.json)
         if (_mode == "assignment")
@@ -1689,6 +1816,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             if (_remainingSec == 0)
             {
                 _clock.Stop();
+                if (_exam != null && _projIdx >= 0 && _projIdx < _exam.Projects.Count)
+                    CaptureProjectFinalSnapshot(_exam.Projects[_projIdx], interactiveOnError: false);
                 ShowFinalReport1000();
             }
         }
@@ -1700,15 +1829,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         if (_elapsedSec % 15 == 0) SaveSessionProgress();
         if (_elapsedSec % 45 == 0 && _exam != null && _office.IsOpen && _projIdx < _exam.Projects.Count)
         {
-            try
-            {
-                var proj = _exam.Projects[_projIdx];
-                var autoDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "Autosave");
-                Directory.CreateDirectory(autoDir);
-                var autoSnap = Path.Combine(autoDir, $"autosave_{proj.Id}{Path.GetExtension(_projectWorkFiles[proj.Id])}");
-                _office.SaveSnapshot(autoSnap);
-            }
-            catch { }
+            TryAutoSnapshot("timer");
         }
         if (_autoGradeEnabled && _mode == "training" && _elapsedSec % 5 == 0 && _exam != null && _activeTab > 0 && _office.IsOpen)
         {

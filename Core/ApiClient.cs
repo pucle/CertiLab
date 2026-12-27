@@ -22,6 +22,26 @@ public sealed record ApiResponse(
     string IdempotencyKey = "",
     bool QueuedOffline = false);
 
+public sealed class PendingSyncItem
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    public string UserId { get; set; } = "";
+    public string AttemptId { get; set; } = "";
+    public string ExamTitle { get; set; } = "";
+    public int Score1000 { get; set; }
+    public string BaseUrl { get; set; } = "";
+    public string Path { get; set; } = "";
+    public string Body { get; set; } = "{}";
+    public string IdempotencyKey { get; set; } = "";
+    public string Status { get; set; } = "pending"; // pending | syncing | failed
+    public int RetryCount { get; set; }
+    public DateTimeOffset NextRetryUtc { get; set; } = DateTimeOffset.UtcNow;
+    public string LastError { get; set; } = "";
+    public string QueuedAtUtc { get; set; } = DateTimeOffset.UtcNow.ToString("O");
+}
+
+public sealed record SyncFlushResult(int Sent, int Remaining, int Failed, string? LastError = null);
+
 /// <summary>
 /// ApiClient dùng chung duy nhất cho cả ứng dụng Desktop và Add-in Excel-DNA.
 /// - EnsureBackendAwakeAsync(): ping GET /health (timeout 10s/lần, nghỉ 3s, tổng tối đa 120s).
@@ -43,16 +63,23 @@ public sealed class ApiClient : IDisposable
 
     public bool OfflineMode { get; set; }
     public event Action<BackendWakeStatus>? WakeStatusChanged;
+    public event Action? PendingQueueChanged;
 
     private readonly HttpClient _http;
     private readonly object _wakeLock = new();
+    private static readonly object QueueFileLock = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastAwakeUtc = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<bool>> _inFlightWake = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _pingCounts = new(StringComparer.OrdinalIgnoreCase);
 
-    private static string PendingQueuePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CertiLab", "pending-sync.jsonl");
+    public static string? PendingQueuePathOverride { get; set; }
+
+    private static string PendingQueuePath =>
+        !string.IsNullOrWhiteSpace(PendingQueuePathOverride)
+            ? PendingQueuePathOverride!
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CertiLab", "pending-sync.jsonl");
 
     public ApiClient(HttpMessageHandler? handler = null)
     {
@@ -267,7 +294,11 @@ public sealed class ApiClient : IDisposable
         string? idempotencyKey = null,
         bool queueOnFailure = false,
         IProgress<BackendWakeStatus>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? userId = null,
+        string? attemptId = null,
+        string? examTitle = null,
+        int score1000 = 0)
     {
         var key = NormalizeBase(baseUrl);
         var idemKey = string.IsNullOrWhiteSpace(idempotencyKey) ? Guid.NewGuid().ToString("N") : idempotencyKey!;
@@ -277,7 +308,8 @@ public sealed class ApiClient : IDisposable
         {
             if (queueOnFailure)
             {
-                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey);
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, "Máy chủ chưa phản hồi / đang offline");
+                NotifyQueueChanged();
                 return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: true);
             }
             return new ApiResponse(false, 0, "", "Máy chủ chưa sẵn sàng.", idemKey);
@@ -299,10 +331,14 @@ public sealed class ApiClient : IDisposable
             using var resp = await _http.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var body = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
             MarkSuccessfulActivity(key);
-            if (!resp.IsSuccessStatusCode && queueOnFailure && (int)resp.StatusCode >= 500)
+            if (!resp.IsSuccessStatusCode && queueOnFailure && ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 401 || (int)resp.StatusCode == 429))
             {
-                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey);
-                return new ApiResponse(false, (int)resp.StatusCode, body, "Lỗi máy chủ tạm thời — đã lưu cục bộ để tự đồng bộ sau.", idemKey, QueuedOffline: true);
+                var errMsg = (int)resp.StatusCode == 401
+                    ? "Phiên đăng nhập đã hết hạn — đăng nhập lại để đồng bộ."
+                    : $"Lỗi máy chủ tạm thời (HTTP {(int)resp.StatusCode})";
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, errMsg);
+                NotifyQueueChanged();
+                return new ApiResponse(false, (int)resp.StatusCode, body, errMsg, idemKey, QueuedOffline: true);
             }
             return new ApiResponse(resp.IsSuccessStatusCode, (int)resp.StatusCode, body,
                 resp.IsSuccessStatusCode ? null : $"HTTP {(int)resp.StatusCode}", idemKey);
@@ -311,66 +347,239 @@ public sealed class ApiClient : IDisposable
         {
             if (queueOnFailure)
             {
-                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey);
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, ex.Message);
+                NotifyQueueChanged();
                 return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: true);
             }
             return new ApiResponse(false, 0, "", ex.Message, idemKey);
         }
     }
 
-    public static void EnqueuePendingPost(string baseUrl, string pathAndQuery, string jsonBody, string idempotencyKey)
+    private void NotifyQueueChanged()
     {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(PendingQueuePath)!);
-            var line = JsonSerializer.Serialize(new
-            {
-                baseUrl,
-                path = pathAndQuery,
-                body = jsonBody,
-                idempotencyKey,
-                queuedAtUtc = DateTimeOffset.UtcNow.ToString("O")
-            });
-            File.AppendAllText(PendingQueuePath, line + Environment.NewLine, Encoding.UTF8);
-        }
-        catch { }
+        try { PendingQueueChanged?.Invoke(); } catch { }
     }
 
-    public async Task<int> FlushPendingPostsAsync(string? bearerToken = null, CancellationToken ct = default)
+    private static List<PendingSyncItem> ReadQueueInternal()
     {
-        if (OfflineMode || !File.Exists(PendingQueuePath)) return 0;
-        var lines = File.ReadAllLines(PendingQueuePath).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
-        if (lines.Count == 0) return 0;
-
-        var keep = new List<string>();
-        int sent = 0;
-        foreach (var line in lines)
+        var items = new List<PendingSyncItem>();
+        if (!File.Exists(PendingQueuePath)) return items;
+        foreach (var line in File.ReadAllLines(PendingQueuePath))
         {
+            if (string.IsNullOrWhiteSpace(line)) continue;
             try
             {
                 using var doc = JsonDocument.Parse(line);
                 var r = doc.RootElement;
-                var baseUrl = r.GetProperty("baseUrl").GetString() ?? "";
-                var path = r.GetProperty("path").GetString() ?? "";
-                var body = r.GetProperty("body").GetString() ?? "{}";
-                var idem = r.GetProperty("idempotencyKey").GetString() ?? Guid.NewGuid().ToString("N");
-                var payloadObj = JsonSerializer.Deserialize<JsonElement>(body);
-                var resp = await PostJsonAsync(baseUrl, path, payloadObj, bearerToken, idem, queueOnFailure: false, ct: ct).ConfigureAwait(false);
-                if (resp.Ok) sent++;
-                else keep.Add(line);
+                items.Add(new PendingSyncItem
+                {
+                    Id = r.TryGetProperty("id", out var idp) ? (idp.GetString() ?? Guid.NewGuid().ToString("N")[..12]) : Guid.NewGuid().ToString("N")[..12],
+                    UserId = r.TryGetProperty("userId", out var up) ? (up.GetString() ?? "") : "",
+                    AttemptId = r.TryGetProperty("attemptId", out var ap) ? (ap.GetString() ?? "") : "",
+                    ExamTitle = r.TryGetProperty("examTitle", out var tp) ? (tp.GetString() ?? "") : "",
+                    Score1000 = r.TryGetProperty("score1000", out var sp) && sp.TryGetInt32(out var sv) ? sv : 0,
+                    BaseUrl = r.TryGetProperty("baseUrl", out var bp) ? (bp.GetString() ?? "") : "",
+                    Path = r.TryGetProperty("path", out var pp) ? (pp.GetString() ?? "") : "",
+                    Body = r.TryGetProperty("body", out var bodyp) ? (bodyp.GetString() ?? "{}") : "{}",
+                    IdempotencyKey = r.TryGetProperty("idempotencyKey", out var ik) ? (ik.GetString() ?? Guid.NewGuid().ToString("N")) : Guid.NewGuid().ToString("N"),
+                    Status = r.TryGetProperty("status", out var stp) ? (stp.GetString() ?? "pending") : "pending",
+                    RetryCount = r.TryGetProperty("retryCount", out var rc) && rc.TryGetInt32(out var rcv) ? rcv : 0,
+                    NextRetryUtc = r.TryGetProperty("nextRetryUtc", out var nr) && DateTimeOffset.TryParse(nr.GetString(), out var nrv) ? nrv : DateTimeOffset.UtcNow,
+                    LastError = r.TryGetProperty("lastError", out var le) ? (le.GetString() ?? "") : "",
+                    QueuedAtUtc = r.TryGetProperty("queuedAtUtc", out var qa) ? (qa.GetString() ?? DateTimeOffset.UtcNow.ToString("O")) : DateTimeOffset.UtcNow.ToString("O"),
+                });
             }
-            catch
-            {
-                keep.Add(line);
-            }
+            catch { }
         }
-        try
+        return items;
+    }
+
+    private static void WriteQueueAtomicInternal(List<PendingSyncItem> items)
+    {
+        var path = PendingQueuePath;
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        if (items.Count == 0)
         {
-            if (keep.Count == 0) File.Delete(PendingQueuePath);
-            else File.WriteAllLines(PendingQueuePath, keep, Encoding.UTF8);
+            if (File.Exists(path)) File.Delete(path);
+            return;
         }
-        catch { }
-        return sent;
+        var tmp = path + ".tmp";
+        var lines = items.Select(it => JsonSerializer.Serialize(new
+        {
+            id = it.Id,
+            userId = it.UserId,
+            attemptId = it.AttemptId,
+            examTitle = it.ExamTitle,
+            score1000 = it.Score1000,
+            baseUrl = it.BaseUrl,
+            path = it.Path,
+            body = it.Body,
+            idempotencyKey = it.IdempotencyKey,
+            status = it.Status,
+            retryCount = it.RetryCount,
+            nextRetryUtc = it.NextRetryUtc.ToString("O"),
+            lastError = it.LastError,
+            queuedAtUtc = it.QueuedAtUtc
+        }));
+        File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private static TimeSpan ComputeBackoff(int retryCount) => retryCount switch
+    {
+        <= 1 => TimeSpan.FromSeconds(5),
+        2 => TimeSpan.FromSeconds(15),
+        3 => TimeSpan.FromSeconds(45),
+        4 => TimeSpan.FromSeconds(120),
+        _ => TimeSpan.FromSeconds(300)
+    };
+
+    public static List<PendingSyncItem> GetPendingItems(string? currentUserId = null)
+    {
+        lock (QueueFileLock)
+        {
+            try
+            {
+                var all = ReadQueueInternal();
+                if (string.IsNullOrWhiteSpace(currentUserId))
+                    return all.Where(x => string.IsNullOrWhiteSpace(x.UserId)).ToList();
+                return all.Where(x =>
+                    string.IsNullOrWhiteSpace(x.UserId) ||
+                    string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+            catch { return new List<PendingSyncItem>(); }
+        }
+    }
+
+    public static void EnqueuePendingPost(
+        string baseUrl,
+        string pathAndQuery,
+        string jsonBody,
+        string idempotencyKey,
+        string? userId = null,
+        string? attemptId = null,
+        string? examTitle = null,
+        int score1000 = 0,
+        string? lastError = null)
+    {
+        lock (QueueFileLock)
+        {
+            try
+            {
+                var items = ReadQueueInternal();
+                // Deduplicate by idempotencyKey so retries never create duplicate queue lines
+                if (items.Any(x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal)))
+                    return;
+                items.Add(new PendingSyncItem
+                {
+                    UserId = userId ?? "",
+                    AttemptId = attemptId ?? "",
+                    ExamTitle = examTitle ?? "",
+                    Score1000 = score1000,
+                    BaseUrl = baseUrl,
+                    Path = pathAndQuery,
+                    Body = jsonBody,
+                    IdempotencyKey = idempotencyKey,
+                    Status = "pending",
+                    RetryCount = 0,
+                    NextRetryUtc = DateTimeOffset.UtcNow,
+                    LastError = lastError ?? "",
+                    QueuedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+                });
+                WriteQueueAtomicInternal(items);
+            }
+            catch { }
+        }
+    }
+
+    public async Task<int> FlushPendingPostsAsync(string? bearerToken = null, CancellationToken ct = default)
+    {
+        var r = await FlushPendingPostsDetailedAsync(bearerToken, currentUserId: null, forceNow: true, ct: ct).ConfigureAwait(false);
+        return r.Sent;
+    }
+
+    public async Task<SyncFlushResult> FlushPendingPostsDetailedAsync(
+        string? bearerToken,
+        string? currentUserId,
+        bool forceNow = false,
+        CancellationToken ct = default)
+    {
+        if (OfflineMode)
+        {
+            var rem = GetPendingItems(currentUserId).Count;
+            return new SyncFlushResult(0, rem, 0, "Đang ở chế độ offline.");
+        }
+
+        List<PendingSyncItem> all;
+        lock (QueueFileLock)
+        {
+            all = ReadQueueInternal();
+        }
+        if (all.Count == 0) return new SyncFlushResult(0, 0, 0);
+
+        var keep = new List<PendingSyncItem>();
+        int sent = 0, failed = 0;
+        string? lastErr = null;
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var item in all)
+        {
+            // Strict account isolation on shared lab machines: NEVER send another user's queued work!
+            bool belongsToCurrentUser = string.IsNullOrWhiteSpace(item.UserId)
+                || (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(item.UserId, currentUserId, StringComparison.OrdinalIgnoreCase));
+            if (!belongsToCurrentUser)
+            {
+                keep.Add(item);
+                continue;
+            }
+
+            if (!forceNow && item.NextRetryUtc > now)
+            {
+                keep.Add(item);
+                continue;
+            }
+
+            try
+            {
+                var payloadObj = JsonSerializer.Deserialize<JsonElement>(item.Body);
+                var resp = await PostJsonAsync(item.BaseUrl, item.Path, payloadObj, bearerToken, item.IdempotencyKey, queueOnFailure: false, ct: ct).ConfigureAwait(false);
+                if (resp.Ok)
+                {
+                    sent++;
+                    continue;
+                }
+                failed++;
+                item.RetryCount++;
+                item.Status = resp.StatusCode == 401 ? "failed" : "pending";
+                item.LastError = resp.StatusCode == 401
+                    ? "Phiên đăng nhập hết hạn — vui lòng đăng nhập lại."
+                    : (resp.Error ?? $"HTTP {resp.StatusCode}");
+                item.NextRetryUtc = DateTimeOffset.UtcNow + ComputeBackoff(item.RetryCount);
+                lastErr = item.LastError;
+                keep.Add(item);
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                item.RetryCount++;
+                item.Status = "failed";
+                item.LastError = ex.Message;
+                item.NextRetryUtc = DateTimeOffset.UtcNow + ComputeBackoff(item.RetryCount);
+                lastErr = ex.Message;
+                keep.Add(item);
+            }
+        }
+
+        lock (QueueFileLock)
+        {
+            try { WriteQueueAtomicInternal(keep); } catch { }
+        }
+        NotifyQueueChanged();
+        int remainingForUser = keep.Count(x =>
+            string.IsNullOrWhiteSpace(x.UserId) ||
+            (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)));
+        return new SyncFlushResult(sent, remainingForUser, failed, lastErr);
     }
 
     public void Dispose() => _http.Dispose();

@@ -125,6 +125,7 @@ public static class AppBrand
         "saved-session.json",
         "history.jsonl",
         "history.json",
+        "auth.dpapi",
         "auth-session.dat",
         "auth.dat",
         "lms-server.txt",

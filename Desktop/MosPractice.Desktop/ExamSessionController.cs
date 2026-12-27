@@ -21,9 +21,11 @@ internal static class ExamSessionController
         IEnumerable<string> flaggedTasks,
         IEnumerable<string> doneTasks)
     {
-        if (exam == null || string.IsNullOrWhiteSpace(currentExamPath)) return;
+        if (exam == null) return;
         try
         {
+            var dir = Path.GetDirectoryName(sessionPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
             var payload = new
             {
                 examPath = currentExamPath,
@@ -37,7 +39,9 @@ internal static class ExamSessionController
                 done = doneTasks.ToArray(),
                 savedAt = DateTime.UtcNow.ToString("O")
             };
-            File.WriteAllText(sessionPath, JsonSerializer.Serialize(payload));
+            var tmp = sessionPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(payload));
+            File.Move(tmp, sessionPath, overwrite: true);
         }
         catch { }
     }
