@@ -82,15 +82,25 @@ jobs:
           dotnet build Desktop/MosPractice.Setup/MosPractice.Setup.csproj -c Release -p:EnableSourceControlManagerQueries=false
           dotnet build Desktop/MosPractice.CrossPlatform/MosPractice.CrossPlatform.csproj -c Release -p:EnableSourceControlManagerQueries=false
           dotnet build AddIn/MosPractice.AddIn.csproj -c Release -p:EnableSourceControlManagerQueries=false
-      - name: Run Dock Stability Self-Test (0px drift)
+      - name: Run Desktop Self-Tests (Dock, API Wake, WebView2 Smoke, Resilience)
         shell: pwsh
-        run: Desktop/MosPractice.Desktop/bin/Release/net8.0-windows/MosPractice.Desktop.exe --self-test-dock
-      - name: Run API Wake & Idempotency Self-Test
-        shell: pwsh
-        run: Desktop/MosPractice.Desktop/bin/Release/net8.0-windows/MosPractice.Desktop.exe --self-test-api-wake
-      - name: Run WebView2 Bidirectional Smoke Self-Test (index, exam-bar, report)
-        shell: pwsh
-        run: Desktop/MosPractice.Desktop/bin/Release/net8.0-windows/MosPractice.Desktop.exe --self-test-webview
+        run: |
+          $exe = 'Desktop/MosPractice.Desktop/bin/Release/net8.0-windows/MosPractice.Desktop.exe'
+          foreach ($flag in @('--self-test-dock', '--self-test-api-wake', '--self-test-webview', '--self-test-resilience')) {
+            Write-Host "=== Running $flag ==="
+            $outFile = "$env:TEMP/selftest_$($flag -replace '[^a-zA-Z0-9]','_').out"
+            $errFile = "$env:TEMP/selftest_$($flag -replace '[^a-zA-Z0-9]','_').err"
+            $p = Start-Process -FilePath $exe -ArgumentList $flag -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            if (Test-Path $outFile) { Get-Content $outFile -Encoding UTF8 }
+            if (Test-Path $errFile) {
+              $e = Get-Content $errFile -Raw
+              if ($e) { Write-Host "STDERR: $e" }
+            }
+            if ($p.ExitCode -ne 0) {
+              Write-Error "$flag failed with exit code $($p.ExitCode)"
+              exit $p.ExitCode
+            }
+          }
 
   web-gate:
     name: Web Typecheck, Build, Tests & Audit
@@ -138,6 +148,7 @@ jobs:
         run: |
           pytest -v --tb=short \
             tests/test_contracts_p3.py \
+            tests/test_security_p5.py \
             test_phase2_auth.py \
             test_phase4_attempts.py \
             test_phase5_teacher.py \

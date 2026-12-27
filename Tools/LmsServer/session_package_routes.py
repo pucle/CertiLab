@@ -408,6 +408,7 @@ class SyncTaskItem(BaseModel):
 
 
 class SyncSessionResultBody(BaseModel):
+    model_config = {"extra": "allow"}
     score1000: int = Field(ge=0, le=1000)
     earnedPoints: float = 0.0
     maxPoints: float = 1.0
@@ -452,6 +453,11 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
         st_cur = {}
     st_cur["reportTasks"] = [t.model_dump() for t in body.tasks]
     st_cur["lastSyncAt"] = now
+    # Preserve optional crash-recovery metadata sent by resilient Desktop clients (Prompt 6)
+    extra_meta = getattr(body, "model_extra", None) or {}
+    if extra_meta.get("recoveredAfterCrash"):
+        st_cur["recoveredAfterCrash"] = True
+        st_cur["recoveryCount"] = int(extra_meta.get("recoveryCount") or 1)
 
     # Atomic state transition prevents TOCTOU duplicate task_results under concurrent retries
     cur = db.execute(

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, UserInfo } from '../api/client';
+import { AdminQuotaCard } from '../components/AdminQuotaCard';
 import { Avatar, EmptyState, Icon, Skeleton } from '../components/ui/ui';
 import type { Tab } from '../App';
 
@@ -53,6 +54,8 @@ export function HomePage({ user, onGo, onJoinPin }: { user: UserInfo; onGo: (t: 
           {counts ? ` — ${counts.classes} lớp, ${counts.students} học viên đang quản lý.` : ''}
         </p>
       </div>
+
+      {user.role === 'admin' && <AdminQuotaCard />}
 
       <section aria-label="Hành động chính" className="hero-actions">
         <div className="hero-action-card primary">
