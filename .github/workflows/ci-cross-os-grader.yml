@@ -18,6 +18,8 @@ jobs:
         os: [ windows-latest, ubuntu-latest ]
     steps:
       - uses: actions/checkout@v4
+      - name: Verify VERSION single source of truth
+        run: python Tools/check_version_sync.py
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:
@@ -37,6 +39,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Verify VERSION single source of truth
+        run: python Tools/check_version_sync.py
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:

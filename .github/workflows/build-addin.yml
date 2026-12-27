@@ -28,6 +28,10 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Kiểm tra đồng bộ phiên bản (VERSION là nguồn duy nhất)
+        shell: pwsh
+        run: python Tools/check_version_sync.py
+
       - name: Build gói Windows gốc (Excel Add-in + MosPractice Desktop self-contained)
         shell: pwsh
         run: ./Installer/Build-Release.ps1 -Base
@@ -52,6 +56,9 @@ jobs:
       - name: Build gói macOS (Apple Silicon & Intel) và Linux self-contained (zero-dependency)
         shell: pwsh
         run: |
+          $baseVer = (Get-Content "VERSION" -Raw).Trim()
+          $buildNum = if ($env:GITHUB_RUN_NUMBER -and $env:GITHUB_RUN_NUMBER -match '^\d+$') { $env:GITHUB_RUN_NUMBER } else { "0" }
+          $ver = "$baseVer.$buildNum"
           $targets = @(
             @{ rid = "osx-arm64"; pkg = "MosPractice-macOS-arm64.tar.gz"; script = "Installer/Install-Mac.command" },
             @{ rid = "osx-x64";   pkg = "MosPractice-macOS-x64.tar.gz";   script = "Installer/Install-Mac.command" },
@@ -59,7 +66,7 @@ jobs:
           )
           foreach ($t in $targets) {
             $stage = "Release/_stage_$($t.rid)"
-            dotnet publish Desktop/MosPractice.CrossPlatform/MosPractice.CrossPlatform.csproj -c Release -r $t.rid --self-contained true -p:PublishSingleFile=true -p:EnableSourceControlManagerQueries=false -o $stage
+            dotnet publish Desktop/MosPractice.CrossPlatform/MosPractice.CrossPlatform.csproj -c Release -r $t.rid --self-contained true -p:PublishSingleFile=true -p:Version=$ver -p:AssemblyVersion=$ver -p:FileVersion=$ver -p:InformationalVersion=$ver -p:EnableSourceControlManagerQueries=false -o $stage
             Copy-Item $t.script $stage -Force
             New-Item -ItemType Directory -Force "$stage/Exams" | Out-Null
             Copy-Item "AddIn/Exams/Samples" "$stage/Exams/Samples" -Recurse -Force

@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <_CertiLabVersionFile>$([MSBuild]::GetPathOfFileAbove('VERSION', '$(MSBuildThisFileDirectory)'))</_CertiLabVersionFile>
+    <_CertiLabBaseVersion Condition="Exists('$(_CertiLabVersionFile)')">$([System.IO.File]::ReadAllText('$(_CertiLabVersionFile)').Trim())</_CertiLabBaseVersion>
+    <_CertiLabBaseVersion Condition="'$(_CertiLabBaseVersion)' == ''">2.0.0</_CertiLabBaseVersion>
+    <Version Condition="'$(Version)' == ''">$(_CertiLabBaseVersion).0</Version>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$(Version)</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">$(Version)</FileVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
+  </PropertyGroup>
+</Project>
