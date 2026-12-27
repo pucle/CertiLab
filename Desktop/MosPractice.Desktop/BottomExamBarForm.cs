@@ -20,26 +20,15 @@ namespace MosPractice.Desktop;
 /// - Compact desktop-sized buttons (32-34px), tab strip (Tổng quan + Câu 1..N with flag & tick), zero wasted whitespace
 /// - Resizable height (160-260px), collapsible to 34px, supports SHAppBarMessage (ABE_BOTTOM) and SetWindowPos
 /// </summary>
-public sealed class BottomExamBarForm : Form
+public sealed class BottomExamBarForm : Form, IDockBridgeHost
 {
-    private const int HotkeyIdResetScreen = 0x4D50;
-    private const uint MOD_ALT = 0x0001;
-    private const uint MOD_CONTROL = 0x0002;
-    private const uint MOD_SHIFT = 0x0004;
-
-    [DllImport("user32.dll")]
-    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-
-    [DllImport("user32.dll")]
-    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    private const int HotkeyIdResetScreen = DockWindowController.HotkeyIdResetScreen;
 
     private readonly OfficeComHost _office = new();
     private readonly AppBarHelper _appBar = new();
     private readonly Timer _clock = new() { Interval = 1000 };
-    private readonly Timer _webSyncTimer = new() { Interval = 350 };
     private readonly HashSet<string> _skippedTasks = new();
-    private WebView2? _dockWeb;
-    private bool _dockWebReady;
+    private readonly DockWebViewBridge _dockBridge;
     private readonly Timer _dockDebounce = new() { Interval = 200 };
     private readonly ToolTip _tip = new();
     private NotifyIcon? _tray;
@@ -191,10 +180,10 @@ public sealed class BottomExamBarForm : Form
         Font = new Font("Segoe UI", 9f * (_dpiScale > 1.2f ? 1.1f : 1f));
         StartPosition = FormStartPosition.Manual;
 
+        _dockBridge = new DockWebViewBridge(this);
         BuildLayout();
         InitTrayAndEmergencyControls();
         ApplyTheme();
-        _webSyncTimer.Tick += (_, _) => PushDockStateToWebView();
 
         _dockDebounce.Tick += (_, _) =>
         {
@@ -222,10 +211,10 @@ public sealed class BottomExamBarForm : Form
         DpiChanged += (_, _) => ScheduleDebouncedDock("dpi_change");
         Shown += (_, _) =>
         {
-            try { RegisterHotKey(Handle, HotkeyIdResetScreen, MOD_CONTROL | MOD_ALT | MOD_SHIFT, (uint)Keys.M); } catch { }
+            DockWindowController.RegisterEmergencyHotkey(Handle);
             ApplyBottomDock("init");
             if (DockStabilitySelfTest.IsRunning) return;
-            _ = InitDockWebViewAsync();
+            _ = _dockBridge.InitAsync(this);
             VerifyPostUpdateIfRequested();
             _ = CheckRemoteClientConfigAndUpdatesAsync();
             if (!string.IsNullOrWhiteSpace(_launchUri))
@@ -243,19 +232,20 @@ public sealed class BottomExamBarForm : Form
         FormClosing += (_, _) =>
         {
             _clock.Stop();
-            _webSyncTimer.Stop();
+            _dockBridge.StopSync();
             _dockDebounce.Stop();
             SaveSessionProgress();
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
             EmergencyReleaseDock();
+            _dockBridge.Dispose();
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
             _office.Dispose();
         };
         AppDomain.CurrentDomain.ProcessExit += onProcessExit;
     }
 
-    private void SetLegacyWinFormsChromeVisible(bool visible)
+    public void SetLegacyWinFormsChromeVisible(bool visible)
     {
         if (_resizeGrip != null) _resizeGrip.Visible = visible;
         if (_titleBar != null) _titleBar.Visible = visible;
@@ -265,215 +255,96 @@ public sealed class BottomExamBarForm : Form
         if (_hintPanel != null && !visible) _hintPanel.Visible = false;
     }
 
-    private async Task InitDockWebViewAsync()
-    {
-        try
-        {
-            var html = AppBrand.LoadUiHtml("exam-bar.html");
-            var web = new WebView2 { Dock = DockStyle.Fill };
-            Controls.Add(web);
-            web.BringToFront();
-            _dockWeb = web;
-            SetLegacyWinFormsChromeVisible(false);
+    public object BuildDockStatePayload() => ExamSessionController.BuildDockStatePayload(
+        _appKind, _isDark, _mode, _lblClock.Text, _lblInlineFeedback.Text, _hintOpen,
+        _exam, _projIdx, _activeTab, _doneTasks, _flaggedTasks, _skippedTasks);
 
-            var userDataDir = Path.Combine(AppBrand.DataDir, "WebView2CacheDock");
-            Directory.CreateDirectory(userDataDir);
-            var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
-            await web.EnsureCoreWebView2Async(env);
-            web.CoreWebView2.Settings.AreDevToolsEnabled = false;
-            web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-            web.CoreWebView2.WebMessageReceived += OnDockWebMessage;
-            web.CoreWebView2.NavigateToString(html);
-        }
-        catch
-        {
-            try { if (_dockWeb != null) { Controls.Remove(_dockWeb); _dockWeb.Dispose(); _dockWeb = null; } } catch { }
-            SetLegacyWinFormsChromeVisible(true);
-        }
-    }
+    private void PushDockStateToWebView() => _dockBridge.PushState();
 
-    private void OnDockWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    public void OnDockBridgeAction(string act, JsonElement r)
     {
-        try
+        switch (act)
         {
-            using var doc = JsonDocument.Parse(e.TryGetWebMessageAsString());
-            var r = doc.RootElement;
-            var act = r.TryGetProperty("action", out var a) ? (a.GetString() ?? "") : "";
-            switch (act)
-            {
-                case "ready":
-                    _dockWebReady = true;
-                    _webSyncTimer.Start();
+            case "home":
+                ReturnToHomeRequested = true;
+                Close();
+                break;
+            case "reset":
+                ResetCurrentProject();
+                PushDockStateToWebView();
+                break;
+            case "submit":
+                SubmitProject();
+                PushDockStateToWebView();
+                break;
+            case "pickTab":
+                if (r.TryGetProperty("index", out var idxEl))
+                {
+                    _activeTab = idxEl.GetInt32();
+                    _hintOpen = false;
+                    BuildTabs();
+                    RefreshContent();
                     PushDockStateToWebView();
-                    break;
-                case "home":
-                    ReturnToHomeRequested = true;
-                    Close();
-                    break;
-                case "reset":
-                    ResetCurrentProject();
-                    PushDockStateToWebView();
-                    break;
-                case "submit":
-                    SubmitProject();
-                    PushDockStateToWebView();
-                    break;
-                case "pickTab":
-                    if (r.TryGetProperty("index", out var idxEl))
-                    {
-                        _activeTab = idxEl.GetInt32();
-                        _hintOpen = false;
-                        BuildTabs();
-                        RefreshContent();
-                        PushDockStateToWebView();
-                    }
-                    break;
-                case "prev":
-                    MoveTask(-1);
-                    PushDockStateToWebView();
-                    break;
-                case "next":
+                }
+                break;
+            case "prev":
+                MoveTask(-1);
+                PushDockStateToWebView();
+                break;
+            case "next":
+                MoveTask(1);
+                PushDockStateToWebView();
+                break;
+            case "flag":
+                ToggleFlag();
+                PushDockStateToWebView();
+                break;
+            case "done":
+                ToggleDone();
+                PushDockStateToWebView();
+                break;
+            case "skip":
+                if (_exam != null && _activeTab > 0)
+                {
+                    var proj = _exam.Projects[_projIdx];
+                    var key = $"{proj.Id}:{proj.Tasks[_activeTab - 1].Id}";
+                    if (!_skippedTasks.Add(key)) _skippedTasks.Remove(key);
                     MoveTask(1);
                     PushDockStateToWebView();
-                    break;
-                case "flag":
-                    ToggleFlag();
-                    PushDockStateToWebView();
-                    break;
-                case "done":
-                    ToggleDone();
-                    PushDockStateToWebView();
-                    break;
-                case "skip":
-                    if (_exam != null && _activeTab > 0)
-                    {
-                        var proj = _exam.Projects[_projIdx];
-                        var key = $"{proj.Id}:{proj.Tasks[_activeTab - 1].Id}";
-                        if (!_skippedTasks.Add(key)) _skippedTasks.Remove(key);
-                        MoveTask(1);
-                        PushDockStateToWebView();
-                    }
-                    break;
-                case "check":
-                    GradeCurrentTask();
-                    PushDockStateToWebView();
-                    break;
-                case "solution":
-                    ShowSolutionDialog();
-                    break;
-                case "changeExam":
-                    PromptOpenExam();
-                    PushDockStateToWebView();
-                    break;
-                case "myItems":
-                    OpenLoginOrMyItems();
-                    PushDockStateToWebView();
-                    break;
-                case "toggleTheme":
-                    _isDark = !_isDark;
-                    ApplyTheme();
-                    PushDockStateToWebView();
-                    break;
-                case "settings":
-                    OpenAboutDiagnostics();
-                    break;
-                case "help":
-                    using (var g = new PerAppGuideDialog(_appKind)) g.ShowDialog(this);
-                    break;
-            }
+                }
+                break;
+            case "check":
+                GradeCurrentTask();
+                PushDockStateToWebView();
+                break;
+            case "solution":
+                ShowSolutionDialog();
+                break;
+            case "changeExam":
+                PromptOpenExam();
+                PushDockStateToWebView();
+                break;
+            case "myItems":
+                OpenLoginOrMyItems();
+                PushDockStateToWebView();
+                break;
+            case "toggleTheme":
+                _isDark = !_isDark;
+                ApplyTheme();
+                PushDockStateToWebView();
+                break;
+            case "settings":
+                OpenAboutDiagnostics();
+                break;
+            case "help":
+                using (var g = new PerAppGuideDialog(_appKind)) g.ShowDialog(this);
+                break;
         }
-        catch { }
     }
 
-    private void PushDockStateToWebView()
-    {
-        if (!_dockWebReady || _dockWeb?.CoreWebView2 == null || IsDisposed) return;
-        try
-        {
-            var subj = SubjectTheme.GetSubject(_appKind);
-            int projCount = _exam?.Projects.Count ?? 0;
-            var projLabel = _exam != null
-                ? $"{subj.Name.Replace("Microsoft ", "")} {subj.ExamCode} · Dự án {_projIdx + 1}/{projCount}"
-                : $"{subj.Name.Replace("Microsoft ", "")} {subj.ExamCode}";
+    private static string NormalizeDockMode(string? mode) => DockWindowController.NormalizeDockMode(mode);
 
-            var tabs = new List<object>
-            {
-                new { index = 0, label = "Tổng quan", active = _activeTab == 0 }
-            };
-            bool isFlagged = false, isDone = false, isSkipped = false;
-            string qText = "Chưa mở đề thi. Bấm menu '⋯' -> 'Đổi đề...' để bắt đầu.";
-            string objText = "";
-            string hintText = "";
-            string overviewHtml = "";
-
-            if (_exam != null && _projIdx >= 0 && _projIdx < _exam.Projects.Count)
-            {
-                var proj = _exam.Projects[_projIdx];
-                for (int i = 0; i < proj.Tasks.Count; i++)
-                {
-                    var key = $"{proj.Id}:{proj.Tasks[i].Id}";
-                    var mark = _doneTasks.Contains(key) ? " ✓" : _flaggedTasks.Contains(key) ? " ⚑" : _skippedTasks.Contains(key) ? " ○" : "";
-                    tabs.Add(new { index = i + 1, label = $"Câu {i + 1}{mark}", active = _activeTab == i + 1 });
-                }
-
-                if (_activeTab == 0)
-                {
-                    overviewHtml = $"<strong>{System.Net.WebUtility.HtmlEncode(_exam.Title)}</strong><br/>"
-                        + $"Dự án hiện tại: <strong>{System.Net.WebUtility.HtmlEncode(proj.Title)}</strong> ({proj.Tasks.Count} câu). "
-                        + "Chọn tab <strong>Câu 1..N</strong> để xem yêu cầu.";
-                }
-                else if (_activeTab - 1 < proj.Tasks.Count)
-                {
-                    var task = proj.Tasks[_activeTab - 1];
-                    var key = $"{proj.Id}:{task.Id}";
-                    isFlagged = _flaggedTasks.Contains(key);
-                    isDone = _doneTasks.Contains(key);
-                    isSkipped = _skippedTasks.Contains(key);
-                    qText = task.Text;
-                    objText = task.Objective ?? "";
-                    hintText = task.Hints?.Count > 0 ? string.Join(" ", task.Hints) : (task.Solution ?? "");
-                }
-            }
-
-            var modeLabel = _mode == "testing" ? "Testing" : _mode == "assignment" ? "Bài tập" : "Training";
-            var payload = new
-            {
-                app = _appKind,
-                dark = _isDark,
-                projectLabel = projLabel,
-                mode = _mode,
-                modeLabel,
-                clockText = _lblClock.Text,
-                objective = objText,
-                feedbackText = _lblInlineFeedback.Text,
-                isOverview = _activeTab == 0,
-                overviewHtml,
-                questionText = qText,
-                hintText,
-                hintOpen = _hintOpen,
-                isFlagged,
-                isDone,
-                isSkipped,
-                tabs
-            };
-            var json = JsonSerializer.Serialize(payload);
-            _dockWeb.CoreWebView2.ExecuteScriptAsync($"window.certilabExamBar && window.certilabExamBar({json});");
-        }
-        catch { }
-    }
-
-    private static string NormalizeDockMode(string? mode) => (mode ?? "").Trim().ToLowerInvariant() switch
-    {
-        "appbar" => "appbar",
-        "off" => "off",
-        _ => "float"
-    };
-
-    public void EmergencyReleaseDock()
-    {
-        try { if (!IsDisposed && IsHandleCreated) UnregisterHotKey(Handle, HotkeyIdResetScreen); } catch { }
-        try { _appBar.Unregister(); } catch { }
-    }
+    public void EmergencyReleaseDock() => DockWindowController.EmergencyRelease(this, _appBar);
 
     public void ReceiveForwardedArgsFromPipe(string[] args)
     {
@@ -523,51 +394,16 @@ public sealed class BottomExamBarForm : Form
         _dockDebounce.Start();
     }
 
-    private void LoadSavedHeightPreference()
-    {
-        if (_simViewport.HasValue) return;
-        try
-        {
-            if (!File.Exists(_prefsPath)) return;
-            using var doc = JsonDocument.Parse(File.ReadAllText(_prefsPath));
-            if (doc.RootElement.TryGetProperty("bottomBarHeight", out var hProp) && hProp.TryGetInt32(out int h))
-                _expandedHeight = Math.Clamp(h, 160, 300);
-        }
-        catch { }
-    }
+    private void LoadSavedHeightPreference() =>
+        _expandedHeight = DockWindowController.LoadHeightPreference(_prefsPath, _expandedHeight, _simViewport.HasValue);
 
-    private void SaveHeightPreference()
-    {
-        if (_simViewport.HasValue) return;
-        try
-        {
-            File.WriteAllText(_prefsPath, JsonSerializer.Serialize(new { bottomBarHeight = _expandedHeight }));
-        }
-        catch { }
-    }
+    private void SaveHeightPreference() =>
+        DockWindowController.SaveHeightPreference(_prefsPath, _expandedHeight, _simViewport.HasValue);
 
-    private void SaveSessionProgress()
-    {
-        if (_exam == null || string.IsNullOrWhiteSpace(_currentExamPath)) return;
-        try
-        {
-            var payload = new
-            {
-                examPath = _currentExamPath,
-                examId = _exam.Id,
-                mode = _mode,
-                projIdx = _projIdx,
-                activeTab = _activeTab,
-                elapsedSec = _elapsedSec,
-                remainingSec = _remainingSec,
-                flagged = _flaggedTasks.ToArray(),
-                done = _doneTasks.ToArray(),
-                savedAt = DateTime.UtcNow.ToString("O")
-            };
-            File.WriteAllText(_sessionPath, JsonSerializer.Serialize(payload));
-        }
-        catch { }
-    }
+    private void SaveSessionProgress() =>
+        ExamSessionController.SaveSessionProgress(
+            _sessionPath, _exam, _currentExamPath, _mode, _projIdx, _activeTab,
+            _elapsedSec, _remainingSec, _flaggedTasks, _doneTasks);
 
     private int S(int px) => (int)Math.Round(px * _dpiScale);
 
@@ -930,7 +766,7 @@ public sealed class BottomExamBarForm : Form
         }
 
         int targetH = _collapsed ? S(38) : _expandedHeight;
-        if (_dockWeb == null)
+        if (!_dockBridge.IsActive)
         {
             _tabBar.Visible = !_collapsed;
             _contentPanel.Visible = !_collapsed;
@@ -938,20 +774,7 @@ public sealed class BottomExamBarForm : Form
         }
         _btnCollapse.Text = _collapsed ? "▴" : "▾";
 
-        if (_simViewport.HasValue)
-        {
-            var bounds = new Rectangle(0, 0, _simViewport.Value.Width, _simViewport.Value.Height);
-            AppBarHelper.ApplySetWindowPosBottom(this, bounds, targetH);
-        }
-        else if (_dockMethod == "appbar")
-        {
-            _appBar.ApplyAppBarBottom(this, targetH, _collapsed, reason);
-        }
-        else
-        {
-            if (_appBar.IsRegistered) _appBar.Unregister();
-            _appBar.ApplyFloatBottom(this, targetH, _collapsed);
-        }
+        DockWindowController.ApplyPosition(this, _appBar, _dockMethod, _simViewport, targetH, _collapsed, reason);
 
         _lblBodyText.MaximumSize = new Size(Math.Max(400, Width - 36), 0);
     }
@@ -1602,7 +1425,7 @@ public sealed class BottomExamBarForm : Form
             _btnFlag.Text = _flaggedTasks.Contains(key) ? DesktopStrings.T("⚑ Bỏ đánh dấu", "⚑ Unflag") : DesktopStrings.T("⚑ Đánh dấu xem lại", "⚑ Flag for review");
             _btnDone.Text = _doneTasks.Contains(key) ? DesktopStrings.T("✓ Bỏ hoàn thành", "✓ Unmark done") : DesktopStrings.T("✓ Đánh dấu hoàn thành", "✓ Mark complete");
 
-            if (_mode == "training" && _hintOpen && _dockWeb == null)
+            if (_mode == "training" && _hintOpen && !_dockBridge.IsActive)
             {
                 _lblHintText.Text = taskHints is { Count: > 0 } ? DesktopStrings.T("Gợi ý: ", "Hint: ") + string.Join(" · ", taskHints) : DesktopStrings.T("Câu này chưa có gợi ý.", "No hint available for this task.");
                 _hintPanel.Visible = true;
@@ -1760,100 +1583,9 @@ public sealed class BottomExamBarForm : Form
     private async void ShowFinalReport1000()
     {
         if (_exam == null) return;
-        double earned = 0, max = 0;
-        var objStats = new Dictionary<string, ObjectiveReportItem>(StringComparer.OrdinalIgnoreCase);
-        var taskPayload = new List<object>();
-        var taskReports = new List<TaskReportItem>();
-        int globalIdx = 0, correctCnt = 0, wrongCnt = 0, skippedCnt = 0, flaggedCnt = 0;
-
-        foreach (var proj in _exam.Projects)
-        {
-            var file = _submittedProjectSnapshots.TryGetValue(proj.Id, out var s) && File.Exists(s)
-                ? s : (_projectWorkFiles.TryGetValue(proj.Id, out var w) ? w : "");
-            foreach (var task in proj.Tasks)
-            {
-                globalIdx++;
-                TaskResult tr;
-                if (!string.IsNullOrEmpty(file) && File.Exists(file))
-                {
-                    try { tr = Grader.GradeTaskAuto(_appKind, file, task); }
-                    catch { tr = new TaskResult { Task = task }; }
-                }
-                else tr = new TaskResult { Task = task };
-
-                earned += tr.Earned;
-                max += tr.Max;
-                var key = $"{proj.Id}:{task.Id}";
-                bool isFlagged = _flaggedTasks.Contains(key);
-                bool isDone = _doneTasks.Contains(key);
-                bool isSkipped = !tr.FullyCorrect && !isDone && tr.Earned == 0;
-                if (tr.FullyCorrect) correctCnt++;
-                else if (isSkipped) skippedCnt++;
-                else wrongCnt++;
-                if (isFlagged) flaggedCnt++;
-
-                var rawObj = string.IsNullOrWhiteSpace(task.Objective) ? "Khác" : task.Objective!;
-                var objParts = rawObj.Split('|', 2);
-                var objId = objParts[0].Trim();
-                var objName = objParts.Length > 1 ? objParts[1].Trim() : objId;
-                if (!objStats.TryGetValue(objId, out var oItem))
-                {
-                    oItem = new ObjectiveReportItem { ObjectiveId = objId, NameVi = objName, Domain = SubjectTheme.GetSubject(_appKind).ExamCode };
-                    objStats[objId] = oItem;
-                }
-                oItem.TotalTasks++;
-                if (tr.FullyCorrect) oItem.CorrectTasks++;
-                oItem.Earned += tr.Earned;
-                oItem.Max += tr.Max;
-
-                var criteria = tr.Checks.Select(c => new CriterionReportItem
-                {
-                    Label = ReportHumanizer.FriendlyCriterionLabel(c.Def),
-                    Passed = c.Passed,
-                    Detail = ReportHumanizer.FriendlyDetail(c),
-                    Earned = c.Score,
-                    Max = c.Def.MaxPoints
-                }).ToList();
-                var sol = task.GetStructuredSolution();
-
-                taskReports.Add(new TaskReportItem
-                {
-                    GlobalIndex = globalIdx,
-                    ProjectId = proj.Id,
-                    ProjectTitle = string.IsNullOrWhiteSpace(proj.Title) ? proj.Id : proj.Title,
-                    TaskId = task.Id,
-                    ObjectiveId = objId,
-                    Prompt = task.Text,
-                    Passed = tr.FullyCorrect,
-                    Skipped = isSkipped,
-                    Flagged = isFlagged,
-                    Earned = tr.Earned,
-                    Max = tr.Max,
-                    Criteria = criteria,
-                    Solution = sol
-                });
-
-                taskPayload.Add(new
-                {
-                    taskId = task.Id,
-                    projectId = proj.Id,
-                    projectTitle = proj.Title,
-                    objectiveId = objId,
-                    prompt = task.Text,
-                    earned = tr.Earned,
-                    maxPoints = tr.Max,
-                    passed = tr.FullyCorrect,
-                    skipped = isSkipped,
-                    flagged = isFlagged,
-                    criteria = criteria.Select(c => new { label = c.Label, passed = c.Passed, detail = c.Detail, earned = c.Earned, max = c.Max }),
-                    solution = new { steps = sol.Steps, notes = sol.Notes, commonMistakes = sol.CommonMistakes, shortcuts = sol.Shortcuts, verified = sol.Verified }
-                });
-            }
-        }
-
-        int score1000 = max > 0 ? (int)Math.Round(earned / max * 1000.0) : 0;
-        int passMark = _exam.PassingScore > 0 ? _exam.PassingScore : 700;
-        bool passed = score1000 >= passMark;
+        var eval = ExamGradingWorkflow.EvaluateAllProjects(
+            _exam, _appKind, _mode, _activeAttemptId, _elapsedSec,
+            _submittedProjectSnapshots, _projectWorkFiles, _flaggedTasks, _doneTasks);
 
         string syncNote = "";
         string webReportUrl = "";
@@ -1863,11 +1595,11 @@ public sealed class BottomExamBarForm : Form
             {
                 bool ok = await SecureAuthStore.SyncResultAsync(_auth, _activeAttemptId, new
                 {
-                    score1000,
-                    earnedPoints = earned,
-                    maxPoints = max,
+                    score1000 = eval.Score1000,
+                    earnedPoints = eval.Earned,
+                    maxPoints = eval.Max,
                     elapsedSeconds = _elapsedSec,
-                    tasks = taskPayload
+                    tasks = eval.TaskPayload
                 });
                 if (ok)
                 {
@@ -1878,82 +1610,29 @@ public sealed class BottomExamBarForm : Form
             catch { }
         }
 
-        // Persist local history.jsonl for DesktopHomeForm
-        try
-        {
-            var histPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "history.jsonl");
-            var histEntry = JsonSerializer.Serialize(new
-            {
-                at = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
-                app = _appKind,
-                examId = _exam.Id,
-                title = _exam.Title,
-                mode = _mode,
-                score1000,
-                passed,
-                elapsedSec = _elapsedSec
-            });
-            File.AppendAllText(histPath, histEntry + Environment.NewLine);
-        }
-        catch { }
+        // Persist local history.jsonl
+        var histPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "history.jsonl");
+        ExamGradingWorkflow.AppendLocalHistory(histPath, _appKind, _exam, _mode, eval.Score1000, eval.Passed, _elapsedSec);
 
         // Assignment mode: export submission .zip (snapshot + result.json)
         if (_mode == "assignment")
         {
-            try
-            {
-                var outDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MosPracticeSubmissions");
-                Directory.CreateDirectory(outDir);
-                var zipPath = Path.Combine(outDir, $"BaiNop_{_appKind}_{DateTime.Now:yyyyMMdd_HHmmss}.zip");
-                using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
-                {
-                    var resJson = JsonSerializer.Serialize(new { exam = _exam.Title, app = _appKind, score1000, passed, elapsedSec = _elapsedSec, tasks = taskPayload }, new JsonSerializerOptions { WriteIndented = true });
-                    var re = zip.CreateEntry("result.json");
-                    using (var sw = new StreamWriter(re.Open())) sw.Write(resJson);
-                    foreach (var kv in _submittedProjectSnapshots)
-                    {
-                        if (File.Exists(kv.Value)) zip.CreateEntryFromFile(kv.Value, Path.GetFileName(kv.Value));
-                    }
-                }
-            }
-            catch { }
+            ExamGradingWorkflow.ExportAssignmentZip(_appKind, _exam, eval.Score1000, eval.Passed, _elapsedSec, eval.TaskPayload, _submittedProjectSnapshots);
         }
 
-        var objsSorted = objStats.Values.OrderBy(o => o.Percent).ThenBy(o => o.ObjectiveId).ToList();
-        var reportData = new AttemptReportData
-        {
-            AttemptId = _activeAttemptId,
-            ExamId = _exam.Id,
-            ExamTitle = _exam.Title,
-            App = _appKind,
-            ExamCode = SubjectTheme.GetSubject(_appKind).ExamCode,
-            Mode = _mode,
-            SubmittedAt = DateTime.Now,
-            Score1000 = score1000,
-            PassingScore = passMark,
-            ElapsedSeconds = _elapsedSec,
-            DurationMinutes = _exam.DurationMinutes,
-            CorrectCount = correctCnt,
-            IncorrectCount = wrongCnt,
-            SkippedCount = skippedCnt,
-            FlaggedCount = flaggedCnt,
-            SyncNote = syncNote,
-            WebReportUrl = webReportUrl,
-            Objectives = objsSorted,
-            Tasks = taskReports,
-            NextObjectives = objsSorted.Take(3).ToList()
-        };
+        eval.ReportData.SyncNote = syncNote;
+        eval.ReportData.WebReportUrl = webReportUrl;
 
         string? reportAction = null;
         try
         {
-            using var webDlg = new CertiLabWebReportForm(reportData, _isDark);
+            using var webDlg = new CertiLabWebReportForm(eval.ReportData, _isDark);
             if (webDlg.ShowDialog(this) == DialogResult.OK)
                 reportAction = webDlg.RequestedAction;
         }
         catch
         {
-            using var dlg = new AttemptReportForm(reportData, _isDark);
+            using var dlg = new AttemptReportForm(eval.ReportData, _isDark);
             if (dlg.ShowDialog(this) == DialogResult.OK)
                 reportAction = dlg.RequestedAction;
         }
@@ -1969,48 +1648,35 @@ public sealed class BottomExamBarForm : Form
         if (_exam == null || _activeTab == 0) return;
         var proj = _exam.Projects[_projIdx];
         var task = proj.Tasks[_activeTab - 1];
-        var sw = Stopwatch.StartNew();
         var tokens = SubjectTheme.GetTokens(_appKind, _isDark);
         _lblInlineFeedback.Text = "Đang chấm...";
         _lblInlineFeedback.ForeColor = tokens.Muted;
         _lblInlineFeedback.Refresh();
-        try
-        {
-            var snap = Path.Combine(_workRoot, $"snap_{proj.Id}_{DateTime.UtcNow.Ticks}{Path.GetExtension(_projectWorkFiles[proj.Id])}");
-            if (_office.IsOpen) _office.SaveSnapshot(snap);
-            else File.WriteAllBytes(snap, File.ReadAllBytes(_projectWorkFiles[proj.Id]));
 
-            var hashKey = $"{proj.Id}:{task.Id}";
-            var sha = SnapshotHashCache.ComputeFileSha256(snap);
-            if (_hashCache.TryGetTask(hashKey, sha, out var cached))
-            {
-                try { File.Delete(snap); } catch { }
-                sw.Stop();
-                GradingTelemetry.Record(_appKind, "task", sw.ElapsedMilliseconds, true, _office.LastSnapshotMethod);
-                _lblInlineFeedback.Text = ObjectiveBadgeHelper.FormatTaskResultBadge(cached.Earned, cached.Max, cached.FullyCorrect, DesktopStrings.IsEnglish)
-                    + (DesktopStrings.IsEnglish ? " · No changes since last check" : " · Chưa có thay đổi từ lần chấm trước");
-                _lblInlineFeedback.ForeColor = cached.FullyCorrect ? tokens.StatusOk : cached.Earned > 0 ? tokens.StatusWarn : tokens.StatusErr;
-                return;
-            }
-
-            var res = Grader.GradeTaskAuto(_appKind, snap, task);
-            _hashCache.SetTask(hashKey, sha, res);
-            _lastResults[hashKey] = res;
-            if (res.FullyCorrect) _doneTasks.Add(hashKey);
-            try { File.Delete(snap); } catch { }
-            sw.Stop();
-            GradingTelemetry.Record(_appKind, "task", sw.ElapsedMilliseconds, false, _office.LastSnapshotMethod);
-            BuildTabs();
-            RefreshContent();
-            _lblInlineFeedback.Text = ObjectiveBadgeHelper.FormatTaskResultBadge(res.Earned, res.Max, res.FullyCorrect, DesktopStrings.IsEnglish, sw.ElapsedMilliseconds);
-            _lblInlineFeedback.ForeColor = res.FullyCorrect ? tokens.StatusOk : res.Earned > 0 ? tokens.StatusWarn : tokens.StatusErr;
-        }
-        catch (Exception ex)
+        var outcome = ExamGradingWorkflow.GradeSingleTask(_office, _hashCache, _workRoot, _appKind, proj, task, _projectWorkFiles[proj.Id]);
+        if (!outcome.Ok || outcome.Result == null)
         {
-            sw.Stop();
-            _lblInlineFeedback.Text = FriendlyComErrorMapper.ToVietnamese(ex);
+            _lblInlineFeedback.Text = outcome.ErrorMessage ?? "Lỗi chấm bài.";
             _lblInlineFeedback.ForeColor = tokens.StatusErr;
+            return;
         }
+
+        var res = outcome.Result;
+        if (outcome.FromCache)
+        {
+            _lblInlineFeedback.Text = ObjectiveBadgeHelper.FormatTaskResultBadge(res.Earned, res.Max, res.FullyCorrect, DesktopStrings.IsEnglish)
+                + (DesktopStrings.IsEnglish ? " · No changes since last check" : " · Chưa có thay đổi từ lần chấm trước");
+            _lblInlineFeedback.ForeColor = res.FullyCorrect ? tokens.StatusOk : res.Earned > 0 ? tokens.StatusWarn : tokens.StatusErr;
+            return;
+        }
+
+        var hashKey = $"{proj.Id}:{task.Id}";
+        _lastResults[hashKey] = res;
+        if (res.FullyCorrect) _doneTasks.Add(hashKey);
+        BuildTabs();
+        RefreshContent();
+        _lblInlineFeedback.Text = ObjectiveBadgeHelper.FormatTaskResultBadge(res.Earned, res.Max, res.FullyCorrect, DesktopStrings.IsEnglish, outcome.ElapsedMs);
+        _lblInlineFeedback.ForeColor = res.FullyCorrect ? tokens.StatusOk : res.Earned > 0 ? tokens.StatusWarn : tokens.StatusErr;
     }
 
     private void OnClockTick()

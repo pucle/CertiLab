@@ -129,6 +129,18 @@ public static class DockStabilitySelfTest
             Assert(healedWa.ToString() == origWa.ToString(), $"Self-healed WorkArea ({healedWa}) != baseline ({origWa})");
             Console.WriteLine($"[PASS] 4. Crash self-heal recovered crushed 28px WorkArea back to {healedWa} (0px error)");
 
+            // 5. Characterization tests for refactored DockWindowController, ExamSessionController, ExamGradingWorkflow
+            Assert(DockWindowController.NormalizeDockMode("APPBAR") == "appbar", "NormalizeDockMode(appbar)");
+            Assert(DockWindowController.NormalizeDockMode("off") == "off", "NormalizeDockMode(off)");
+            Assert(DockWindowController.NormalizeDockMode("anything") == "float", "NormalizeDockMode(default float)");
+            var mockPayload = ExamSessionController.BuildDockStatePayload(
+                "word", false, "testing", "49:59", "", false, null, 0, 1,
+                new HashSet<string>(), new HashSet<string>(), new HashSet<string>());
+            var payloadJson = System.Text.Json.JsonSerializer.Serialize(mockPayload);
+            Assert(payloadJson.Contains("\"app\":\"word\"") && payloadJson.Contains("\"modeLabel\":\"Testing\""),
+                "ExamSessionController.BuildDockStatePayload contract");
+            Console.WriteLine("[PASS] 5. Characterization checks (DockWindowController + ExamSessionController)");
+
             Console.WriteLine("ALL DOCK STABILITY SELF-TESTS PASSED (0px DRIFT)!");
             Console.Out.Flush();
             var restoreOk = origWa;
