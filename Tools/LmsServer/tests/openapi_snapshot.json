@@ -1,0 +1,5153 @@
+{
+  "paths": {
+    "/": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      },
+      "head": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/account/me": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/DeleteAccountReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/client-config": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/dock-telemetry": {
+      "post": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/download": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/info": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "refresh",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/sync-github": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/update-manifest": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/addin/upload": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_addin_upload_api_addin_upload_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/admin/assignments": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_create_assignment_api_admin_assignments_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/admin/assignments/{aid}/results": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "aid",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/admin/assignments/{aid}/results.csv": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "aid",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/admin/diagnostics": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/admin/ops/quota-status": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/assignments": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "code",
+            false
+          ],
+          [
+            "query",
+            "studentId",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/assignments/{aid}/package": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "aid",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/completed": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "limit",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/saved": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/start": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/StartAttemptBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/{attempt_id}/finish": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/FinishAttemptBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/{attempt_id}/review-missed": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/{attempt_id}/state": {
+      "patch": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SaveStateBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/attempts/{attempt_id}/tasks/{task_id}/submit": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ],
+          [
+            "path",
+            "task_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SubmitTaskBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/admin/users/{user_id}/lock": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "user_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/LockUserIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/app-code": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/AppCodeBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/app-exchange": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/AppExchangeBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/device/approve": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/DeviceApproveBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/device/poll": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "deviceCode",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/device/start": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/DeviceStartBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/devices": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/devices/{device_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "device_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/google": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/GoogleLoginIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/link-legacy/confirm": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/LinkLegacyIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/link-legacy/preview": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/LinkLegacyIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/onboarding": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/OnboardingIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/auth/role": {
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SwitchRoleIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/assignments/{assignment_id}/window": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "assignment_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "assignment_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/AssignmentWindowReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/classification/confirm": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ClassifyBatchReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/classification/inbox": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/classification/map": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/compose": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ComposeExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/diff-suggest": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_diff_suggest_checks_api_authoring_diff_suggest_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/exams": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SaveExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/exams/{exam_id}/fork": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/exams/{exam_id}/item-analysis": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/exams/{exam_id}/revisions": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/seed-variant": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SeedVariantReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/validate": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ValidateExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/exams": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "objective",
+            false
+          ],
+          [
+            "query",
+            "q",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/exams/{exam_id}/comments": {
+      "get": {
+        "params": [
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/CreateCommentReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/exams/{exam_id}/publish": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/PublishExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/exams/{exam_id}/rate": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/RateExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/leaderboard": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "limit",
+            false
+          ],
+          [
+            "query",
+            "period",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/moderation/reports": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/moderation/reports/{report_id}/resolve": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "report_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ResolveReportReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/profile/me": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ProfileSettingsReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/profiles/{target_user_id}": {
+      "get": {
+        "params": [
+          [
+            "path",
+            "target_user_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/community/reports": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/CreateReportReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/desktop/my-items": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/desktop/my-items/cleanup": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/leaderboard/{aid}": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "aid",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/presets": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/profile": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "displayName",
+            false
+          ],
+          [
+            "query",
+            "studentKey",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/UpdateProfileIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "roomType",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/CreateRoomIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/join": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/JoinRoomIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/answer": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SubmitQuizAnswerIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/answer-practical": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_api_submit_practical_api_live_rooms__room_id__answer_practical_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/finish": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/leaderboard": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/lock": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/next": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/pause": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/player": {
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/UpdateRoomPlayerIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/pvp-next-round": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/pvp-pairings": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/PvpPairingsIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/report": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/report.csv": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/report.xlsx": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/resume": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/skip": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/start": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/state": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/teams": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/AssignTeamsIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/workbook": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_api_upload_room_workbook_api_live_rooms__room_id__workbook_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/assignments/configure": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ConfigureAssignmentRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/auth/login": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/LoginRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/auth/me": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/UpdateProfileRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/CreateClassRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes/{class_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes/{class_id}/assignments": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ClassAssignmentIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes/{class_id}/assignments/{assignment_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "assignment_id",
+            true
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes/{class_id}/import-csv": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_import_class_csv_api_lms_classes__class_id__import_csv_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes/{class_id}/students": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/AddStudentRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/classes/{class_id}/students/{student_row_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "class_id",
+            true
+          ],
+          [
+            "path",
+            "student_row_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/exam-sets": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "kind",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ExamSetIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/exam-sets/bulk-delete": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/BulkDeleteIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/exam-sets/import-package": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_import_exam_package_api_lms_exam_sets_import_package_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/exam-sets/{exam_set_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_set_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_set_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ExamSetIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/exams/start": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ExamStartIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/exams/submit": {
+      "post": {
+        "params": [],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_submit_exam_session_api_lms_exams_submit_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/questions": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "difficulty",
+            false
+          ],
+          [
+            "query",
+            "kind",
+            false
+          ],
+          [
+            "query",
+            "q",
+            false
+          ],
+          [
+            "query",
+            "qType",
+            false
+          ],
+          [
+            "query",
+            "topic",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/QuestionIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/questions/bulk-delete": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/BulkDeleteIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/questions/import-bulk": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/BulkImportRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/questions/import-exam-json": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ImportExamQuestionsRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/questions/{question_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "question_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "question_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/QuestionIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/reports/assignments": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/reports/assignments/{assignment_id}": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "assignment_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/reports/exams": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "anomalyOnly",
+            false
+          ],
+          [
+            "query",
+            "className",
+            false
+          ],
+          [
+            "query",
+            "examId",
+            false
+          ],
+          [
+            "query",
+            "student",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/reports/exams.csv": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "anomalyOnly",
+            false
+          ],
+          [
+            "query",
+            "className",
+            false
+          ],
+          [
+            "query",
+            "examId",
+            false
+          ],
+          [
+            "query",
+            "student",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/reports/exams/{session_id}": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "session_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/reports/questions-stats": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "examId",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/addin-templates": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/addin-templates/{tpl_id}/clone": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "tpl_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/addin-templates/{tpl_id}/json": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "tpl_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/addin-templates/{tpl_id}/xlsx": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "tpl_id",
+            true
+          ],
+          [
+            "query",
+            "kind",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/attempts": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/attempts/start": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/StartSelfAttemptIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/attempts/{attempt_id}": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/attempts/{attempt_id}/submit": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SubmitSelfAttemptIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/exam-sets": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SelfExamSetIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/exam-sets/random-mix": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/RandomMixIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/exam-sets/{set_id}": {
+      "delete": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "set_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "put": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "set_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SelfExamSetIn"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/exam-sets/{set_id}/duplicate": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "set_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/import-template.xlsx": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/import-xlsx": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_import_questions_from_xlsx_api_lms_self_import_xlsx_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/questions": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "difficulty",
+            false
+          ],
+          [
+            "query",
+            "qType",
+            false
+          ],
+          [
+            "query",
+            "topic",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/quiz-templates": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/quiz-templates/{tpl_id}/clone": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "tpl_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/self/test-excel-task": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_test_excel_task_grading_api_lms_self_test_excel_task_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/student/overview": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "classCode",
+            false
+          ],
+          [
+            "query",
+            "studentCode",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/lms/users": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      },
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/CreateUserRequest"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/mos/objectives": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "app",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/publickey": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/samples/{exam_id}/package.mospractice": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/sessions/exchange-code": {
+      "post": {
+        "params": [],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ExchangeCodeBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/sessions/{attempt_id}/launch-code": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/sessions/{attempt_id}/package.mospractice": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ],
+          [
+            "query",
+            "code",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/sessions/{attempt_id}/report": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/sessions/{attempt_id}/sync-result": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/SyncSessionResultBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/storage/attempts/{attempt_id}/snapshot-file": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/storage/attempts/{attempt_id}/snapshot-url": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "attempt_id",
+            true
+          ],
+          [
+            "query",
+            "expiresSec",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/student/analytics/dashboard": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/student/analytics/study-guide": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/student/analytics/study-guide/start": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/StartStudyGuideBody"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/submissions": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_submit_api_submissions_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/teacher/analytics/exams/{exam_id}": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ],
+          [
+            "query",
+            "classId",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/teacher/analytics/heatmap": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "classId",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/teacher/analytics/overview": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "classId",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/teacher/analytics/reports/export": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "classId",
+            false
+          ],
+          [
+            "query",
+            "format",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/teacher/analytics/students": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "classId",
+            false
+          ],
+          [
+            "query",
+            "inactiveDays",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/teacher/analytics/students/{student_user_id}": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "student_user_id",
+            true
+          ],
+          [
+            "query",
+            "app",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      },
+      "head": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      },
+      "head": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    }
+  },
+  "schemas": {
+    "AddStudentRequest": {
+      "properties": [
+        "email",
+        "fullName",
+        "studentCode"
+      ],
+      "required": [
+        "fullName",
+        "studentCode"
+      ],
+      "type": "object"
+    },
+    "AppCodeBody": {
+      "properties": [
+        "codeChallenge",
+        "loopbackPort",
+        "state"
+      ],
+      "required": [
+        "codeChallenge"
+      ],
+      "type": "object"
+    },
+    "AppExchangeBody": {
+      "properties": [
+        "code",
+        "codeVerifier",
+        "deviceName"
+      ],
+      "required": [
+        "code",
+        "codeVerifier"
+      ],
+      "type": "object"
+    },
+    "AssignTeamsIn": {
+      "properties": [
+        "assignments"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "AssignmentWindowReq": {
+      "properties": [
+        "allow_review",
+        "allowed_modes",
+        "class_id",
+        "close_at",
+        "max_attempts",
+        "open_at",
+        "score_visibility",
+        "time_limit_minutes"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "Body_addin_upload_api_addin_upload_post": {
+      "properties": [
+        "file"
+      ],
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Body_api_submit_practical_api_live_rooms__room_id__answer_practical_post": {
+      "properties": [
+        "file",
+        "questionIndex"
+      ],
+      "required": [
+        "file",
+        "questionIndex"
+      ],
+      "type": "object"
+    },
+    "Body_api_upload_room_workbook_api_live_rooms__room_id__workbook_post": {
+      "properties": [
+        "file"
+      ],
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Body_create_assignment_api_admin_assignments_post": {
+      "properties": [
+        "description",
+        "dueAt",
+        "file",
+        "id",
+        "maxAttempts",
+        "title",
+        "version"
+      ],
+      "required": [
+        "file",
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "Body_diff_suggest_checks_api_authoring_diff_suggest_post": {
+      "properties": [
+        "after_file",
+        "app",
+        "before_file",
+        "wrap_any_of"
+      ],
+      "required": [
+        "after_file",
+        "before_file"
+      ],
+      "type": "object"
+    },
+    "Body_import_class_csv_api_lms_classes__class_id__import_csv_post": {
+      "properties": [
+        "csvText",
+        "file"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "Body_import_exam_package_api_lms_exam_sets_import_package_post": {
+      "properties": [
+        "durationMinutes",
+        "examSetTitle",
+        "file",
+        "mode"
+      ],
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Body_import_questions_from_xlsx_api_lms_self_import_xlsx_post": {
+      "properties": [
+        "file"
+      ],
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "Body_submit_api_submissions_post": {
+      "properties": [
+        "assignmentId",
+        "className",
+        "file",
+        "score",
+        "studentId",
+        "studentName"
+      ],
+      "required": [
+        "assignmentId",
+        "file",
+        "studentId"
+      ],
+      "type": "object"
+    },
+    "Body_submit_exam_session_api_lms_exams_submit_post": {
+      "properties": [
+        "assignmentId",
+        "className",
+        "earned",
+        "elapsedSeconds",
+        "examId",
+        "examTitle",
+        "file",
+        "focusWarningsJson",
+        "maxPoints",
+        "score1000",
+        "sessionId",
+        "startedAt",
+        "studentId",
+        "studentName",
+        "submittedAt",
+        "tasksJson"
+      ],
+      "required": [
+        "examId",
+        "studentId",
+        "studentName"
+      ],
+      "type": "object"
+    },
+    "Body_test_excel_task_grading_api_lms_self_test_excel_task_post": {
+      "properties": [
+        "file",
+        "sheet",
+        "visualCriteriaJson"
+      ],
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "BulkDeleteIn": {
+      "properties": [
+        "ids"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "BulkImportRequest": {
+      "properties": [
+        "content",
+        "createExamSet",
+        "defaultPoints",
+        "durationMinutes",
+        "examSetTitle",
+        "format",
+        "maxAttempts",
+        "mode",
+        "scoringPolicy"
+      ],
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "CheckDetail": {
+      "properties": [
+        "earned",
+        "maxPoints",
+        "message",
+        "passed",
+        "type"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "ClassAssignmentIn": {
+      "properties": [
+        "dueAt",
+        "examSetId"
+      ],
+      "required": [
+        "examSetId"
+      ],
+      "type": "object"
+    },
+    "ClassifyBatchItem": {
+      "properties": [
+        "app",
+        "entity_type",
+        "id",
+        "suggested_app"
+      ],
+      "required": [
+        "app",
+        "entity_type",
+        "id"
+      ],
+      "type": "object"
+    },
+    "ClassifyBatchReq": {
+      "properties": [
+        "items"
+      ],
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "ComposeExamReq": {
+      "properties": [
+        "app",
+        "duration_minutes",
+        "objectives",
+        "passing_score",
+        "seed",
+        "shuffle",
+        "task_count",
+        "title"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "ConfigureAssignmentRequest": {
+      "properties": [
+        "assignmentId",
+        "classId",
+        "durationMinutes",
+        "examMode",
+        "scoringPolicy"
+      ],
+      "required": [
+        "assignmentId"
+      ],
+      "type": "object"
+    },
+    "CreateClassRequest": {
+      "properties": [
+        "code",
+        "name"
+      ],
+      "required": [
+        "code",
+        "name"
+      ],
+      "type": "object"
+    },
+    "CreateCommentReq": {
+      "properties": [
+        "body",
+        "parent_id"
+      ],
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "CreateReportReq": {
+      "properties": [
+        "reason",
+        "target_id",
+        "target_type"
+      ],
+      "required": [
+        "reason",
+        "target_id",
+        "target_type"
+      ],
+      "type": "object"
+    },
+    "CreateRoomIn": {
+      "properties": [
+        "allowLateJoin",
+        "examSetId",
+        "mode",
+        "officialMode",
+        "questions",
+        "roomType",
+        "settings",
+        "title"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "CreateUserRequest": {
+      "properties": [
+        "displayName",
+        "password",
+        "role",
+        "studentCode",
+        "username"
+      ],
+      "required": [
+        "password",
+        "username"
+      ],
+      "type": "object"
+    },
+    "DeleteAccountReq": {
+      "properties": [
+        "confirm"
+      ],
+      "required": [
+        "confirm"
+      ],
+      "type": "object"
+    },
+    "DeviceApproveBody": {
+      "properties": [
+        "userCode"
+      ],
+      "required": [
+        "userCode"
+      ],
+      "type": "object"
+    },
+    "DeviceStartBody": {
+      "properties": [
+        "deviceName"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "ExamSetIn": {
+      "properties": [
+        "contentKind",
+        "description",
+        "durationMinutes",
+        "maxAttempts",
+        "mode",
+        "questionIds",
+        "scoringPolicy",
+        "settings",
+        "sourceExamId",
+        "title"
+      ],
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "ExamStartIn": {
+      "properties": [
+        "assignmentId",
+        "className",
+        "durationMinutes",
+        "examId",
+        "examTitle",
+        "studentId",
+        "studentName"
+      ],
+      "required": [
+        "examId",
+        "studentId",
+        "studentName"
+      ],
+      "type": "object"
+    },
+    "ExchangeCodeBody": {
+      "properties": [
+        "attemptId",
+        "code"
+      ],
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "FinishAttemptBody": {
+      "properties": [
+        "elapsedSeconds",
+        "snapshotKey"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "GoogleLoginIn": {
+      "properties": [
+        "idToken"
+      ],
+      "required": [
+        "idToken"
+      ],
+      "type": "object"
+    },
+    "HTTPValidationError": {
+      "properties": [
+        "detail"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "ImportExamQuestionsRequest": {
+      "properties": [
+        "difficulty",
+        "examJson",
+        "pointsPerTask"
+      ],
+      "required": [
+        "examJson"
+      ],
+      "type": "object"
+    },
+    "JoinRoomIn": {
+      "properties": [
+        "avatar",
+        "expectedRoomType",
+        "nickname",
+        "pin",
+        "studentCode",
+        "studentName"
+      ],
+      "required": [
+        "nickname",
+        "pin"
+      ],
+      "type": "object"
+    },
+    "LinkLegacyIn": {
+      "properties": [
+        "studentCode",
+        "studentName"
+      ],
+      "required": [
+        "studentCode"
+      ],
+      "type": "object"
+    },
+    "LockUserIn": {
+      "properties": [
+        "locked"
+      ],
+      "required": [
+        "locked"
+      ],
+      "type": "object"
+    },
+    "LoginRequest": {
+      "properties": [
+        "classCode",
+        "fullName",
+        "password",
+        "studentCode",
+        "username"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "OnboardingIn": {
+      "properties": [
+        "displayName",
+        "joinClassCode",
+        "organization",
+        "role",
+        "selfLevel",
+        "targetExamDate",
+        "targetExams",
+        "teachingSubjects"
+      ],
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
+    "ProfileSettingsReq": {
+      "properties": [
+        "anonymous_leaderboard",
+        "bio",
+        "is_public",
+        "target_exams"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "PublishExamReq": {
+      "properties": [
+        "app",
+        "description",
+        "is_public",
+        "objective_tags",
+        "title"
+      ],
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "PvpPairingsIn": {
+      "properties": [
+        "pairs"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "QuestionDraftIn": {
+      "properties": [
+        "difficulty",
+        "graderSpec",
+        "id",
+        "payload",
+        "points",
+        "qType",
+        "title",
+        "topicTag",
+        "visualCriteria"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "QuestionIn": {
+      "properties": [
+        "difficulty",
+        "graderSpec",
+        "payload",
+        "points",
+        "qType",
+        "templateKey",
+        "title",
+        "topicTag"
+      ],
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "RandomMixIn": {
+      "properties": [
+        "count",
+        "difficulties",
+        "durationMinutes",
+        "mode",
+        "title",
+        "topics"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "RateExamReq": {
+      "properties": [
+        "comment",
+        "rating"
+      ],
+      "required": [
+        "rating"
+      ],
+      "type": "object"
+    },
+    "ResolveReportReq": {
+      "properties": [
+        "action"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "SaveExamReq": {
+      "properties": [
+        "app",
+        "duration_minutes",
+        "exam",
+        "id",
+        "is_public",
+        "office_version",
+        "passing_score",
+        "summary",
+        "title"
+      ],
+      "required": [
+        "exam",
+        "title"
+      ],
+      "type": "object"
+    },
+    "SaveStateBody": {
+      "properties": [
+        "currentProjectIdx",
+        "currentTaskIdx",
+        "elapsedSeconds",
+        "extra",
+        "flaggedTasks",
+        "skippedTasks",
+        "status"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "SeedVariantReq": {
+      "properties": [
+        "exam",
+        "student_seed"
+      ],
+      "required": [
+        "exam",
+        "student_seed"
+      ],
+      "type": "object"
+    },
+    "SelfExamSetIn": {
+      "properties": [
+        "description",
+        "durationMinutes",
+        "isDraft",
+        "maxAttempts",
+        "mode",
+        "questions",
+        "title",
+        "visibility"
+      ],
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "StartAttemptBody": {
+      "properties": [
+        "app",
+        "assignmentId",
+        "classId",
+        "examId",
+        "examTitle",
+        "mode",
+        "passThreshold",
+        "sourceAttemptId",
+        "taskIds"
+      ],
+      "required": [
+        "examId"
+      ],
+      "type": "object"
+    },
+    "StartSelfAttemptIn": {
+      "properties": [
+        "examSetId",
+        "mode",
+        "wrongOnlyFromAttemptId"
+      ],
+      "required": [
+        "examSetId"
+      ],
+      "type": "object"
+    },
+    "StartStudyGuideBody": {
+      "properties": [
+        "app",
+        "mode",
+        "objectiveId",
+        "questionCount",
+        "restart"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "SubmitQuizAnswerIn": {
+      "properties": [
+        "answer",
+        "questionIndex"
+      ],
+      "required": [
+        "questionIndex"
+      ],
+      "type": "object"
+    },
+    "SubmitSelfAttemptIn": {
+      "properties": [
+        "answers"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "SubmitTaskBody": {
+      "properties": [
+        "activeSeconds",
+        "checks",
+        "earnedPoints",
+        "flagged",
+        "maxPoints",
+        "objective",
+        "projectId",
+        "skipped",
+        "usedHint"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "SwitchRoleIn": {
+      "properties": [
+        "role"
+      ],
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
+    "SyncSessionResultBody": {
+      "properties": [
+        "earnedPoints",
+        "elapsedSeconds",
+        "maxPoints",
+        "score1000",
+        "tasks"
+      ],
+      "required": [
+        "score1000"
+      ],
+      "type": "object"
+    },
+    "SyncTaskItem": {
+      "properties": [
+        "activeSeconds",
+        "earned",
+        "maxPoints",
+        "objectiveId",
+        "passed",
+        "projectId",
+        "taskId"
+      ],
+      "required": [
+        "taskId"
+      ],
+      "type": "object"
+    },
+    "UpdateProfileIn": {
+      "properties": [
+        "avatar",
+        "displayName",
+        "studentKey"
+      ],
+      "required": [
+        "studentKey"
+      ],
+      "type": "object"
+    },
+    "UpdateProfileRequest": {
+      "properties": [
+        "currentPassword",
+        "displayName",
+        "newPassword"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "UpdateRoomPlayerIn": {
+      "properties": [
+        "avatar",
+        "nickname"
+      ],
+      "required": [],
+      "type": "object"
+    },
+    "ValidateExamReq": {
+      "properties": [
+        "app",
+        "exam",
+        "title"
+      ],
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "ValidationError": {
+      "properties": [
+        "loc",
+        "msg",
+        "type"
+      ],
+      "required": [
+        "loc",
+        "msg",
+        "type"
+      ],
+      "type": "object"
+    }
+  }
+}
