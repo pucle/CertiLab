@@ -398,7 +398,7 @@ Hệ thống dùng chung **một lõi dữ liệu** và **một lõi chấm đi�
 | **Excel Add-in** | `AddIn/` (`AddIn.cs`, `ExamPane.cs`, `Session.cs`, `LmsFlow.cs`, `LiveSession.cs`, `LivePaneControl.cs`) | Excel-DNA `.xll` + WinForms trên **Windows Excel Desktop**. Bổ sung thu thập Họ tên + MSSV + theo dõi mất focus + đẩy kết quả về server ở chế độ **Test (Thi)**, và chế độ **Thi đấu (PIN)** dock phải `370px`. |
 | **Backend & WebSocket** | `Tools/LmsServer/` (`server.py`, `db.py`, `migrate.py`, `storage.py`, `auth.py`, `lms_routes.py`, `live_engine.py`, `live_routes.py`, `live_analytics.py`, `scoring.py`, `quiz_grader.py`, `game_modes/`) | Python **FastAPI + Uvicorn WebSockets**. Hỗ trợ SQLite (local) / PostgreSQL (production), lưu file Local / S3-compatible (`boto3`), gọi `excelpractice-cli` chấm bài thực hành trên server. |
 | **Web LMS & Arena** | `Web/` (`src/pages/*`, `src/components/*`, `src/api/*`, `src/utils/sound.ts`) | React 18 + Vite + TypeScript. Deploy tĩnh lên **Vercel**, tự đánh thức server Render qua `/healthz`, auto-reconnect WebSocket. |
-| **Installer & Deploy** | `Installer/`, `Tools/LmsServer/Dockerfile`, `render.yaml`, `Web/vercel.json`, `DEPLOY_AND_INSTALL.md` | Đóng gói `.zip` 1-click cho học viên (`Install.cmd`), Blueprint Render Docker + Postgres và Vercel SPA. |
+| **Installer & Deploy** | `Installer/`, `Tools/LmsServer/Dockerfile`, `render.yaml`, `Web/vercel.json`, `docs/DEPLOY_AND_INSTALL.md` | Đóng gói `.zip` 1-click cho học viên (`Install.cmd`), Blueprint Render Docker + Postgres và Vercel SPA. |
 
 ---
 
@@ -575,7 +575,7 @@ Mở trình duyệt tại `http://localhost:5173`. (Build production: `npm run b
    powershell -ExecutionPolicy Bypass -File Installer\Build-Release.ps1 -ServerUrl "https://<your-render-service>.onrender.com"
    ```
    Gửi `Release\ExcelPractice-Student.zip` cho học viên → giải nén → bấm đúp `Install.cmd`.
-2. **Deploy Backend lên Render & Frontend lên Vercel:** xem hướng dẫn chi tiết từng bước ngay bên dưới ở **[Mục 10](#10-hướng-dẫn-triển-khai-production-chi-tiết-từng-bước)** (hoặc bản tóm tắt tại [DEPLOY_AND_INSTALL.md](DEPLOY_AND_INSTALL.md)), sử dụng [Tools/LmsServer/Dockerfile](Tools/LmsServer/Dockerfile), [render.yaml](render.yaml) và [Web/vercel.json](Web/vercel.json).
+2. **Deploy Backend lên Render & Frontend lên Vercel:** xem hướng dẫn chi tiết từng bước ngay bên dưới ở **[Mục 10](#10-hướng-dẫn-triển-khai-production-chi-tiết-từng-bước)** (hoặc bản tóm tắt tại [docs/DEPLOY_AND_INSTALL.md](docs/DEPLOY_AND_INSTALL.md) và mục lục tài liệu [docs/INDEX.md](docs/INDEX.md)), sử dụng [Tools/LmsServer/Dockerfile](Tools/LmsServer/Dockerfile), [render.yaml](render.yaml) và [Web/vercel.json](Web/vercel.json).
 
 ---
 
