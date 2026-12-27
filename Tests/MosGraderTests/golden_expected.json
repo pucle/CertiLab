@@ -2,9 +2,9 @@
   {
     "CaseId": "excel_pass",
     "App": "excel",
-    "Earned": 3,
+    "Earned": 5,
     "Max": 5,
-    "FullyCorrect": false,
+    "FullyCorrect": true,
     "Criteria": [
       {
         "Type": "cellValue",
@@ -13,9 +13,9 @@
         "MaxPoints": 2
       },
       {
-        "Type": "formulaContains",
-        "Passed": false,
-        "Score": 0,
+        "Type": "formulaUses",
+        "Passed": true,
+        "Score": 2,
         "MaxPoints": 2
       },
       {
@@ -40,7 +40,7 @@
         "MaxPoints": 2
       },
       {
-        "Type": "formulaContains",
+        "Type": "formulaUses",
         "Passed": false,
         "Score": 0,
         "MaxPoints": 2
@@ -67,7 +67,7 @@
         "MaxPoints": 2
       },
       {
-        "Type": "formulaContains",
+        "Type": "formulaUses",
         "Passed": false,
         "Score": 0,
         "MaxPoints": 2
@@ -94,7 +94,7 @@
         "MaxPoints": 2
       },
       {
-        "Type": "formulaContains",
+        "Type": "formulaUses",
         "Passed": false,
         "Score": 0,
         "MaxPoints": 2
@@ -194,9 +194,9 @@
   {
     "CaseId": "ppt_pass",
     "App": "powerpoint",
-    "Earned": 2,
+    "Earned": 4,
     "Max": 4,
-    "FullyCorrect": false,
+    "FullyCorrect": true,
     "Criteria": [
       {
         "Type": "pptSlideCount",
@@ -206,8 +206,8 @@
       },
       {
         "Type": "pptSlideHidden",
-        "Passed": false,
-        "Score": 0,
+        "Passed": true,
+        "Score": 2,
         "MaxPoints": 2
       }
     ]

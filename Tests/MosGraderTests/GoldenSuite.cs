@@ -40,7 +40,7 @@ internal static class GoldenSuite
             Checks = new()
             {
                 new CheckDef { Type = "cellValue", Sheet = "Sales", Cell = "B2", Expected = "150", Points = 2 },
-                new CheckDef { Type = "formulaContains", Sheet = "Sales", Cell = "B3", Expected = "SUM", Points = 2 },
+                new CheckDef { Type = "formulaUses", Sheet = "Sales", Cell = "B3", Expected = "SUM", Points = 2 },
                 new CheckDef { Type = "sheetExists", Sheet = "Summary", Points = 1 }
             }
         };
@@ -127,7 +127,7 @@ internal static class GoldenSuite
             Checks = new()
             {
                 new CheckDef { Type = "pptSlideCount", Expected = "2", Points = 2 },
-                new CheckDef { Type = "pptSlideHidden", Expected = "2", Points = 2 }
+                new CheckDef { Type = "pptSlideHidden", Target = "2", Value = "true", Points = 2 }
             }
         };
 
@@ -218,5 +218,8 @@ internal static class GoldenSuite
         }
 
         assert("Full canonical golden JSON matches snapshot", actualJson == expectedJson, "Snapshot mismatch — grading behavior changed!");
+        assert("Golden pass cases score 100%", actual.Where(c => c.CaseId.EndsWith("_pass")).All(c => c.FullyCorrect && c.Earned == c.Max), "Pass case < 100%");
+        assert("Golden partial cases score strictly partial", actual.Where(c => c.CaseId.EndsWith("_partial")).All(c => !c.FullyCorrect && c.Earned > 0 && c.Earned < c.Max), "Partial case not partial");
+        assert("Golden fail/corrupt cases score 0", actual.Where(c => c.CaseId.EndsWith("_fail") || c.CaseId.EndsWith("_corrupt")).All(c => !c.FullyCorrect && c.Earned == 0), "Fail/corrupt case != 0");
     }
 }
