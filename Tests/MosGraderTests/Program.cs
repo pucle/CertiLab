@@ -391,6 +391,8 @@ try
         v1.Id == v2.Id && v1.Projects[0].Tasks[0].Checks[1].Expected == v2.Projects[0].Tasks[0].Checks[1].Expected);
     Assert("SeedVariant scales expected numeric value cleanly",
         v1.Projects[0].Tasks[0].Checks[1].Expected != baseExcel.Projects[0].Tasks[0].Checks[1].Expected);
+
+    GoldenSuite.Run(tmp, Assert);
 }
 finally
 {

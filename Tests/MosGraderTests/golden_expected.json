@@ -1,0 +1,278 @@
+[
+  {
+    "CaseId": "excel_pass",
+    "App": "excel",
+    "Earned": 3,
+    "Max": 5,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "cellValue",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "formulaContains",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "sheetExists",
+        "Passed": true,
+        "Score": 1,
+        "MaxPoints": 1
+      }
+    ]
+  },
+  {
+    "CaseId": "excel_partial",
+    "App": "excel",
+    "Earned": 2,
+    "Max": 5,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "cellValue",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "formulaContains",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "sheetExists",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 1
+      }
+    ]
+  },
+  {
+    "CaseId": "excel_fail",
+    "App": "excel",
+    "Earned": 0,
+    "Max": 5,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "cellValue",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "formulaContains",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "sheetExists",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 1
+      }
+    ]
+  },
+  {
+    "CaseId": "excel_corrupt",
+    "App": "excel",
+    "Earned": 0,
+    "Max": 5,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "cellValue",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "formulaContains",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "sheetExists",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 1
+      }
+    ]
+  },
+  {
+    "CaseId": "word_pass",
+    "App": "word",
+    "Earned": 4,
+    "Max": 4,
+    "FullyCorrect": true,
+    "Criteria": [
+      {
+        "Type": "wordTextContains",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "wordPageSetup",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "word_partial",
+    "App": "word",
+    "Earned": 2,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "wordTextContains",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "wordPageSetup",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "word_fail",
+    "App": "word",
+    "Earned": 0,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "wordTextContains",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "wordPageSetup",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "word_corrupt",
+    "App": "word",
+    "Earned": 0,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "wordTextContains",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "wordPageSetup",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "ppt_pass",
+    "App": "powerpoint",
+    "Earned": 2,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "pptSlideCount",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "pptSlideHidden",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "ppt_partial",
+    "App": "powerpoint",
+    "Earned": 2,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "pptSlideCount",
+        "Passed": true,
+        "Score": 2,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "pptSlideHidden",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "ppt_fail",
+    "App": "powerpoint",
+    "Earned": 0,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "pptSlideCount",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "pptSlideHidden",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  },
+  {
+    "CaseId": "ppt_corrupt",
+    "App": "powerpoint",
+    "Earned": 0,
+    "Max": 4,
+    "FullyCorrect": false,
+    "Criteria": [
+      {
+        "Type": "pptSlideCount",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      },
+      {
+        "Type": "pptSlideHidden",
+        "Passed": false,
+        "Score": 0,
+        "MaxPoints": 2
+      }
+    ]
+  }
+]
