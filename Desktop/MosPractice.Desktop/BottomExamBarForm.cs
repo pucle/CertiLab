@@ -210,7 +210,7 @@ public sealed class BottomExamBarForm : Form
                 BeginInvoke(() =>
                 {
                     _lblInlineFeedback.Text = "⚠ Đã tự chuyển sang Thanh nổi an toàn & khôi phục màn hình";
-                    _tray?.ShowBalloonTip(3500, "MosPractice — Bảo vệ màn hình", reason, ToolTipIcon.Info);
+                    _tray?.ShowBalloonTip(3500, "CertiLab — Bảo vệ màn hình", reason, ToolTipIcon.Info);
                 });
             }
             _ = ReportAnonymousDockTelemetryAsync("loop_breaker_tripped");
@@ -622,7 +622,7 @@ public sealed class BottomExamBarForm : Form
         _btnMyItems = MakeHeaderBtn("Bài của tôi", S(80), (_, _) => OpenLoginOrMyItems());
         _tip.SetToolTip(_btnMyItems, "Mở danh sách Study Guide, Saved Tests, Bài tập lớp");
         _btnChangeExam = MakeHeaderBtn("Đổi đề", S(50), (_, _) => PromptOpenExam());
-        _tip.SetToolTip(_btnChangeExam, "Mở tệp đề thi khác (.mospractice / .json / .expractice)");
+        _tip.SetToolTip(_btnChangeExam, "Mở tệp đề thi khác (.certilab / .mospractice / .json / .expractice)");
         _btnUpdate = MakeHeaderBtn($"v{UpdateService.CurrentVersion}", S(54), (_, _) => OnUpdateButtonClick());
         _tip.SetToolTip(_btnUpdate, $"Phiên bản hiện tại v{UpdateService.CurrentVersion} — bấm để kiểm tra và cập nhật tự động");
         _btnThemeToggle = MakeHeaderBtn(_isDark ? "☀" : "🌙", S(24), (_, _) => { _isDark = !_isDark; _btnThemeToggle.Text = _isDark ? "☀" : "🌙"; ApplyTheme(); });
@@ -900,7 +900,7 @@ public sealed class BottomExamBarForm : Form
         if (_dockMethod == "off")
         {
             Visible = false;
-            _tray?.ShowBalloonTip(2500, "MosPractice đang chạy dưới khay hệ thống", "Nhấp đúp biểu tượng MosPractice ở khay hệ thống để mở lại bảng thi.", ToolTipIcon.Info);
+            _tray?.ShowBalloonTip(2500, "CertiLab đang chạy dưới khay hệ thống", "Nhấp đúp biểu tượng CertiLab ở khay hệ thống để mở lại bảng thi.", ToolTipIcon.Info);
             return;
         }
 
@@ -1142,7 +1142,7 @@ public sealed class BottomExamBarForm : Form
         {
             UpdateService.LogUpdate($"Post-update verification PASSED: running v{cur} (expected >= v{_postUpdateVerifyVersion})");
             _lblInlineFeedback.Text = $"✓ Đã cập nhật thành công lên v{cur}!";
-            _tray?.ShowBalloonTip(4000, "MosPractice đã cập nhật", $"Bạn đang sử dụng phiên bản mới nhất v{cur}.", ToolTipIcon.Info);
+            _tray?.ShowBalloonTip(4000, "CertiLab đã cập nhật", $"Bạn đang sử dụng phiên bản mới nhất v{cur}.", ToolTipIcon.Info);
         }
         else
         {
@@ -1352,11 +1352,11 @@ public sealed class BottomExamBarForm : Form
 
             if (string.IsNullOrWhiteSpace(code))
             {
-                MessageBox.Show(this, "Liên kết mở bài thiếu mã xác thực phiên. Vui lòng bấm lại nút 'Mở ngay trong MosPractice' trên Web.", "Liên kết không hợp lệ", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Liên kết mở bài thiếu mã xác thực phiên. Vui lòng bấm lại nút 'Mở ngay trong CertiLab' trên Web.", "Liên kết không hợp lệ", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            _lblBodyText.Text = "Đang xác thực phiên học từ MosPractice Web và tải gói bài...";
+            _lblBodyText.Text = "Đang xác thực phiên học từ CertiLab Web và tải gói bài...";
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{server.TrimEnd('/')}/api/sessions/exchange-code")
             {
@@ -1366,7 +1366,7 @@ public sealed class BottomExamBarForm : Form
             var raw = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
             {
-                MessageBox.Show(this, $"Mã mở bài đã hết hạn hoặc đã được sử dụng.\nVui lòng bấm lại 'Mở ngay trong MosPractice' trên Web.", "Không thể mở phiên học", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, $"Mã mở bài đã hết hạn hoặc đã được sử dụng.\nVui lòng bấm lại 'Mở ngay trong CertiLab' trên Web.", "Không thể mở phiên học", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -1407,8 +1407,8 @@ public sealed class BottomExamBarForm : Form
     {
         using var ofd = new OpenFileDialog
         {
-            Filter = "Gói đề MosPractice (*.mospractice;*.expractice;*.json)|*.mospractice;*.expractice;*.json|Tất cả (*.*)|*.*",
-            Title = "Chọn gói đề thi MosPractice"
+            Filter = "Gói đề CertiLab (*.certilab;*.mospractice;*.expractice;*.json)|*.certilab;*.mospractice;*.expractice;*.json|Tất cả (*.*)|*.*",
+            Title = "Chọn gói đề thi CertiLab"
         };
         if (ofd.ShowDialog(this) == DialogResult.OK) LoadExam(ofd.FileName);
     }

@@ -83,7 +83,7 @@ public sealed class SetupForm : Form
         _appDir = Path.Combine(_installRoot, "App");
         _desktopExePath = Path.Combine(_appDir, "MosPractice.Desktop.exe");
 
-        Text = _en ? $"MosPractice v{AppVersion} Setup" : $"Cài đặt MosPractice v{AppVersion}";
+        Text = _en ? $"CertiLab v{AppVersion} Setup" : $"Cài đặt CertiLab v{AppVersion}";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
@@ -157,9 +157,9 @@ public sealed class SetupForm : Form
         if (!quiet)
         {
             var msg = en
-                ? "Uninstall MosPractice from this PC?\n(Your saved exam files and study history will be kept.)"
-                : "Gỡ cài đặt MosPractice khỏi máy tính này?\n(Dữ liệu đề thi cá nhân và lịch sử học tập của bạn vẫn được giữ lại.)";
-            if (MessageBox.Show(msg, en ? "Uninstall MosPractice" : "Gỡ cài đặt MosPractice", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                ? "Uninstall CertiLab from this PC?\n(Your saved exam files and study history will be kept.)"
+                : "Gỡ cài đặt CertiLab khỏi máy tính này?\n(Dữ liệu đề thi cá nhân và lịch sử học tập của bạn vẫn được giữ lại.)";
+            if (MessageBox.Show(msg, en ? "Uninstall CertiLab" : "Gỡ cài đặt CertiLab", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return 0;
         }
 
