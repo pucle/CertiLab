@@ -1,9 +1,10 @@
-fastapi
-uvicorn[standard]
-python-multipart
-httpx
-PyJWT
-websockets
-boto3
-psycopg[binary]
-psycopg-pool
+# Pinned from verified Python 3.11 runtime (no major upgrades; verify against Render container build on deploy)
+fastapi==0.115.14
+uvicorn[standard]==0.40.0
+python-multipart==0.0.22
+httpx==0.28.1
+PyJWT==2.11.0
+websockets==16.0
+boto3==1.41.5
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.4
