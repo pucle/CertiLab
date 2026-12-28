@@ -266,7 +266,20 @@ internal static class Program
                     }
                 }
 
-                mainBar = new BottomExamBarForm(examPath, mode, lockedHost, forceDark, dock, simViewport, simDpi, launchUri, simulateUpdate, forceAppBar, postUpdateVerifyVersion);
+                bool hasDeferredLoad = launchRecovery.HasValue || launchPackage != null;
+                mainBar = new BottomExamBarForm(
+                    hasDeferredLoad ? null : examPath,
+                    mode,
+                    lockedHost,
+                    forceDark,
+                    dock,
+                    simViewport,
+                    simDpi,
+                    launchUri,
+                    simulateUpdate,
+                    forceAppBar,
+                    postUpdateVerifyVersion,
+                    skipAutoBundledLoad: hasDeferredLoad);
                 if (launchRecovery.HasValue)
                 {
                     var recToLoad = launchRecovery.Value;

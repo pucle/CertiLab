@@ -153,7 +153,7 @@ public sealed class CertiLabWebHomeForm : Form
                     if (rec.HasValue)
                     {
                         LaunchRecovery = rec.Value;
-                        LaunchExamPath = rec.Value.Manifest.ExamPath;
+                        LaunchExamPath = null;
                         LaunchApp = rec.Value.Manifest.AppKind;
                         LaunchMode = rec.Value.Manifest.Mode;
                         LaunchDark = _isDark;

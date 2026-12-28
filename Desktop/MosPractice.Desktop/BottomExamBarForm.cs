@@ -84,8 +84,16 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     private Panel _actionBar = null!;
 
     public bool ReturnToHomeRequested { get; private set; }
+    internal bool SuppressOfficeLaunchForSelfTest { get; set; }
+    internal Exam? CurrentExamForTest => _exam;
+    internal int CurrentProjIdxForTest => _projIdx;
+    internal int RemainingSecForTest => _remainingSec;
+    internal string WorkRootForTest => _workRoot;
+    internal IReadOnlyDictionary<string, string> ProjectWorkFilesForTest => _projectWorkFiles;
     private readonly SnapshotHashCache _hashCache = new();
     private readonly AutoSnapshotManager _snapshotMgr = new();
+    private readonly Dictionary<string, SubmittedProjectSnapshot> _persistedSubmittedProjects = new();
+    private string _cachedPackageFileName = "";
     private bool _recoveredAfterCrash;
     private int _recoveryCount;
     private bool _autoGradeEnabled;
@@ -150,7 +158,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         string? launchUri = null,
         string? simulateUpdateVersion = null,
         bool forceAppBar = false,
-        string? postUpdateVerifyVersion = null)
+        string? postUpdateVerifyVersion = null,
+        bool skipAutoBundledLoad = false)
     {
         _mode = initialMode is "testing" or "assignment" ? initialMode : "training";
         _lockedHost = string.IsNullOrWhiteSpace(lockedHost) ? null : SubjectTheme.NormalizeApp(lockedHost);
@@ -224,7 +233,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 BeginInvoke(async () => await HandleLaunchUriAsync(_launchUri));
             else if (!string.IsNullOrWhiteSpace(initialExamPath) && File.Exists(initialExamPath))
                 BeginInvoke(() => LoadExam(initialExamPath));
-            else
+            else if (!skipAutoBundledLoad)
             {
                 var bundled = FindBundledSampleForApp(_appKind);
                 if (!string.IsNullOrWhiteSpace(bundled))
@@ -1264,7 +1273,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         }
     }
 
-    public void LoadExamPackage(LoadedExamPackage pkg, int initialElapsedSec = 0)
+    public void LoadExamPackage(LoadedExamPackage pkg, int initialElapsedSec = 0, bool openInitialProject = true)
     {
         var match = SubjectTheme.CheckHostExamMatch(_lockedHost, pkg.AppKind);
         if (!match.Allowed)
@@ -1277,8 +1286,9 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _examBaseDir = pkg.BaseDir;
         _appKind = pkg.AppKind;
         _activeAttemptId = pkg.AttemptId;
-        _mode = pkg.Mode == "testing" ? "testing" : "training";
-        _lblMode.Text = _mode == "testing" ? "Testing" : "Training";
+        _currentExamPath = pkg.SourcePackagePath ?? "";
+        _mode = pkg.Mode == "testing" ? "testing" : pkg.Mode == "assignment" ? "assignment" : "training";
+        _lblMode.Text = _mode == "testing" ? "Testing" : _mode == "assignment" ? "Bài tập" : "Training";
         bool isTraining = _mode == "training";
         _btnCheck.Visible = isTraining;
         _btnHint.Visible = isTraining;
@@ -1292,15 +1302,19 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _officeLostNotified = false;
         _flaggedTasks.Clear();
         _doneTasks.Clear();
+        _skippedTasks.Clear();
         _lastResults.Clear();
         _projectWorkFiles.Clear();
         _submittedProjectSnapshots.Clear();
+        _persistedSubmittedProjects.Clear();
+        _cachedPackageFileName = _snapshotMgr.CacheExamPackage(CurrentRecoveryKey(), pkg.SourcePackagePath, pkg.BaseDir);
 
         ApplyTheme();
         BuildTabs();
         RefreshContent();
         _clock.Start();
-        OpenProjectInOffice(0, resetStarter: true);
+        if (openInitialProject)
+            OpenProjectInOffice(0, resetStarter: true);
     }
 
     private void ApplyTheme()
@@ -1529,7 +1543,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _projectWorkFiles[proj.Id] = dest;
         try
         {
-            if (OfficeComHost.IsOfficeInstalled(_appKind))
+            if (!SuppressOfficeLaunchForSelfTest && OfficeComHost.IsOfficeInstalled(_appKind))
             {
                 _officeLostNotified = false;
                 var (_, _, cleanWa, _, _) = AppBarHelper.ComputeTargetBottomRect(Handle, _expandedHeight, _collapsed);
@@ -1538,6 +1552,37 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         }
         catch { }
     }
+
+    internal void SetTestSessionContext(string userId, int remainingSec)
+    {
+        _auth.UserId = userId;
+        _remainingSec = remainingSec;
+    }
+
+    internal void SubmitCurrentProjectHeadlessForTest()
+    {
+        if (_exam == null) return;
+        var proj = _exam.Projects[_projIdx];
+        if (!CaptureProjectFinalSnapshot(proj, interactiveOnError: false)) return;
+        SaveSessionProgress();
+        if (_projIdx + 1 < _exam.Projects.Count)
+        {
+            _projIdx++;
+            _activeTab = 1;
+            _hintOpen = false;
+            BuildTabs();
+            OpenProjectInOffice(_projIdx, resetStarter: true);
+            RefreshContent();
+            TryAutoSnapshot("project_switch");
+        }
+    }
+
+    internal void TriggerAutoSnapshotForTest() => TryAutoSnapshot("timer");
+
+    internal FinalExamEvaluation EvaluateAllForTest() =>
+        ExamGradingWorkflow.EvaluateAllProjects(
+            _exam!, _appKind, _mode, _activeAttemptId, _elapsedSec,
+            _submittedProjectSnapshots, _projectWorkFiles, _flaggedTasks, _doneTasks);
 
     private void ResetCurrentProject()
     {
@@ -1591,13 +1636,25 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             if (_office.IsOpen) _office.SaveSnapshot(finalSnap);
             else if (File.Exists(workFile)) File.Copy(workFile, finalSnap, true);
             _submittedProjectSnapshots[proj.Id] = finalSnap;
+            var persisted = _snapshotMgr.SaveSubmittedProject(CurrentRecoveryKey(), proj.Id, finalSnap);
+            if (persisted != null) _persistedSubmittedProjects[proj.Id] = persisted;
             return true;
         }
         catch (Exception ex)
         {
             if (!interactiveOnError)
             {
-                try { if (File.Exists(workFile)) { File.Copy(workFile, finalSnap, true); _submittedProjectSnapshots[proj.Id] = finalSnap; } } catch { }
+                try
+                {
+                    if (File.Exists(workFile))
+                    {
+                        File.Copy(workFile, finalSnap, true);
+                        _submittedProjectSnapshots[proj.Id] = finalSnap;
+                        var persisted = _snapshotMgr.SaveSubmittedProject(CurrentRecoveryKey(), proj.Id, finalSnap);
+                        if (persisted != null) _persistedSubmittedProjects[proj.Id] = persisted;
+                    }
+                }
+                catch { }
                 return true;
             }
             var friendly = FriendlyComErrorMapper.ToVietnamese(ex);
@@ -1625,6 +1682,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             ExamId = _exam.Id,
             ExamTitle = _exam.Title,
             ExamPath = _currentExamPath,
+            PackageCacheFileName = _cachedPackageFileName,
             AppKind = _appKind,
             Mode = _mode,
             ProjectId = proj.Id,
@@ -1634,6 +1692,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             RemainingSeconds = _remainingSec,
             FlaggedTasks = _flaggedTasks.ToArray(),
             DoneTasks = _doneTasks.ToArray(),
+            SkippedTasks = _skippedTasks.ToArray(),
+            SubmittedProjects = new Dictionary<string, SubmittedProjectSnapshot>(_persistedSubmittedProjects),
             RecoveryCount = _recoveryCount,
             RecoveredAfterCrash = _recoveredAfterCrash
         };
@@ -1651,18 +1711,31 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     public void RestoreFromRecovery(RecoveryManifest m, string recoveredDocPath)
     {
-        if (!string.IsNullOrWhiteSpace(m.ExamPath) && File.Exists(m.ExamPath))
-            LoadExam(m.ExamPath);
+        var pkgPath = _snapshotMgr.TryResolvePackagePath(m);
+        if (!string.IsNullOrWhiteSpace(pkgPath) && File.Exists(pkgPath))
+        {
+            var pkg = MosPackageLoader.Load(pkgPath, m.Mode);
+            LoadExamPackage(pkg with { AttemptId = m.AttemptId, Mode = m.Mode }, m.ElapsedSeconds, openInitialProject: false);
+        }
         if (_exam == null) return;
 
         _activeAttemptId = m.AttemptId;
-        _mode = m.Mode;
+        _mode = m.Mode == "testing" ? "testing" : m.Mode == "assignment" ? "assignment" : "training";
+        _lblMode.Text = _mode == "testing" ? "Testing" : _mode == "assignment" ? "Bài tập" : "Training";
+        bool isTraining = _mode == "training";
+        _btnCheck.Visible = isTraining;
+        _btnHint.Visible = isTraining;
+        _btnSolution.Visible = isTraining;
+
         _projIdx = Math.Clamp(m.ProjectIndex, 0, Math.Max(0, _exam.Projects.Count - 1));
         _activeTab = Math.Max(0, m.ActiveTab);
         _elapsedSec = Math.Max(0, m.ElapsedSeconds);
-        // CRITICAL (Prompt 6): Never reset Testing countdown clock on crash recovery!
-        if (_mode == "testing" && m.RemainingSeconds > 0)
+        // CRITICAL (Prompt 6 / Blocker #3): Never reset Testing countdown clock on crash recovery; keep 0 if RemainingSeconds == 0!
+        if (_mode == "testing" && m.RemainingSeconds >= 0)
+        {
             _remainingSec = m.RemainingSeconds;
+            _lblClock.Text = $"{_remainingSec / 60:00}:{_remainingSec % 60:00}";
+        }
         _recoveredAfterCrash = true;
         _recoveryCount = m.RecoveryCount + 1;
 
@@ -1670,18 +1743,35 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         foreach (var f in m.FlaggedTasks) _flaggedTasks.Add(f);
         _doneTasks.Clear();
         foreach (var d in m.DoneTasks) _doneTasks.Add(d);
+        _skippedTasks.Clear();
+        if (m.SkippedTasks != null)
+            foreach (var s in m.SkippedTasks) _skippedTasks.Add(s);
 
+        // Restore all previously submitted projects (1..k-1) with SHA-256 integrity verification
+        _persistedSubmittedProjects.Clear();
+        if (m.SubmittedProjects != null)
+            foreach (var kv in m.SubmittedProjects) _persistedSubmittedProjects[kv.Key] = kv.Value;
+        foreach (var kv in _snapshotMgr.RestoreSubmittedProjects(m, _workRoot))
+            _submittedProjectSnapshots[kv.Key] = kv.Value;
+
+        // Materialize & open the exact active project (_projIdx, even when _projIdx >= 1) directly from recoveredDocPath
         var proj = _exam.Projects[_projIdx];
-        if (_projectWorkFiles.TryGetValue(proj.Id, out var targetWork) && File.Exists(recoveredDocPath))
+        var ext = Path.GetExtension(recoveredDocPath);
+        if (string.IsNullOrWhiteSpace(ext))
+            ext = _appKind == "word" ? ".docx" : _appKind == "powerpoint" ? ".pptx" : ".xlsx";
+        var targetWork = Path.Combine(_workRoot, $"{proj.Id}{ext}");
+        if (File.Exists(recoveredDocPath))
         {
             try
             {
                 _office.CloseDocument();
                 File.Copy(recoveredDocPath, targetWork, overwrite: true);
-                OpenProjectInOffice(_projIdx, resetStarter: false);
+                _projectWorkFiles[proj.Id] = targetWork;
             }
             catch { }
         }
+        OpenProjectInOffice(_projIdx, resetStarter: false);
+
         BuildTabs();
         RefreshContent();
         _lblInlineFeedback.Text = $"✓ Đã khôi phục bài sau sự cố (lần {_recoveryCount})";

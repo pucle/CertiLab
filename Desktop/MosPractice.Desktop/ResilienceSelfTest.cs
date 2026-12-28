@@ -289,6 +289,129 @@ internal static class ResilienceSelfTest
             Assert("B2.3 Cross-process flush lock ensures at most 1 flush across 2 OS processes",
                 xprocHits.Length == 1 && ApiClient.GetPendingItems("user_A").Count == 0,
                 $"xprocHits={xprocHits.Length} ({string.Join(",", xprocHits)}) rem={ApiClient.GetPendingItems("user_A").Count}");
+
+            // --- Blocker #3: Multi-project submitted snapshots, Project >= 2 restore, LMS package restore after %TEMP% wipe, and RemainingSeconds == 0 ---
+            var b3RecDir = Path.Combine(tmp, "RecoveryB3");
+            AutoSnapshotManager.RootDirOverrideForTest = b3RecDir;
+            try
+            {
+                var lmsDlDir = Path.Combine(tmp, "LmsEphemeralDownload");
+                Directory.CreateDirectory(lmsDlDir);
+                var starterP1 = Path.Combine(lmsDlDir, "p1_starter.xlsx");
+                var starterP2 = Path.Combine(lmsDlDir, "p2_starter.xlsx");
+                WorkbookBuilder.Build(WorkbookSpec.FromJson("""{"sheets":[{"name":"Sales","blocks":[{"at":"A1","rows":[["Val"],[0]]}]}]}"""), starterP1);
+                WorkbookBuilder.Build(WorkbookSpec.FromJson("""{"sheets":[{"name":"Report","blocks":[{"at":"A1","rows":[["Val"],[0]]}]}]}"""), starterP2);
+
+                var examJsonB3 = """
+                {
+                  "id": "b3-multi-lms",
+                  "title": "Blocker 3 Multi-Project LMS Exam",
+                  "app": "excel",
+                  "durationMinutes": 50,
+                  "passingScore": 700,
+                  "projects": [
+                    {
+                      "id": "p1",
+                      "title": "Project 1",
+                      "template": "starter/p1_starter.xlsx",
+                      "tasks": [
+                        {
+                          "id": "t1",
+                          "text": "Set Sales!A2 to 150",
+                          "checks": [{ "type": "cellValue", "sheet": "Sales", "cell": "A2", "expected": "150", "points": 5 }]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "p2",
+                      "title": "Project 2",
+                      "template": "starter/p2_starter.xlsx",
+                      "tasks": [
+                        {
+                          "id": "t2",
+                          "text": "Set Report!A2 to 250",
+                          "checks": [{ "type": "cellValue", "sheet": "Report", "cell": "A2", "expected": "250", "points": 5 }]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+                var lmsPkgFile = Path.Combine(lmsDlDir, "session_att_b3_lms.mospractice");
+                using (var z = System.IO.Compression.ZipFile.Open(lmsPkgFile, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    using (var sw = new StreamWriter(z.CreateEntry("exam.json").Open(), new UTF8Encoding(false)))
+                        sw.Write(examJsonB3);
+                    using (var sw = new StreamWriter(z.CreateEntry("manifest.json").Open(), new UTF8Encoding(false)))
+                        sw.Write("""{"attemptId":"att_b3_lms","mode":"testing","app":"excel"}""");
+                    using (var e1 = z.CreateEntry("starter/p1_starter.xlsx").Open())
+                    using (var f1 = File.OpenRead(starterP1)) f1.CopyTo(e1);
+                    using (var e2 = z.CreateEntry("starter/p2_starter.xlsx").Open())
+                    using (var f2 = File.OpenRead(starterP2)) f2.CopyTo(e2);
+                }
+
+                string oldWorkRoot;
+                string oldExtractDir;
+                using (var formBeforeCrash = new BottomExamBarForm(null, "testing", "excel", false, "off", new System.Drawing.Size(1366, 768)))
+                {
+                    formBeforeCrash.SuppressOfficeLaunchForSelfTest = true;
+                    var loadedPkg = MosPackageLoader.Load(lmsPkgFile, "testing");
+                    oldExtractDir = loadedPkg.BaseDir;
+                    oldWorkRoot = formBeforeCrash.WorkRootForTest;
+                    formBeforeCrash.LoadExamPackage(loadedPkg with { AttemptId = "att_b3_lms", Mode = "testing" }, initialElapsedSec: 1200);
+                    formBeforeCrash.SetTestSessionContext("user_A", remainingSec: 1800);
+
+                    // Solve Project 1 -> Submit Project 1 (advances to Project 2)
+                    var p1Work = formBeforeCrash.ProjectWorkFilesForTest["p1"];
+                    WorkbookBuilder.Build(WorkbookSpec.FromJson("""{"sheets":[{"name":"Sales","blocks":[{"at":"A1","rows":[["Val"],[150]]}]}]}"""), p1Work);
+                    formBeforeCrash.SubmitCurrentProjectHeadlessForTest();
+
+                    // Solve Project 2 -> Clock ticks down to 0 seconds right when crash snapshot runs!
+                    var p2Work = formBeforeCrash.ProjectWorkFilesForTest["p2"];
+                    WorkbookBuilder.Build(WorkbookSpec.FromJson("""{"sheets":[{"name":"Report","blocks":[{"at":"A1","rows":[["Val"],[250]]}]}]}"""), p2Work);
+                    formBeforeCrash.SetTestSessionContext("user_A", remainingSec: 0);
+                    formBeforeCrash.TriggerAutoSnapshotForTest();
+                }
+
+                // Simulate OS crash + %TEMP% cleanup wiping original LMS download, extracted package dir, and old _workRoot!
+                try { Directory.Delete(lmsDlDir, true); } catch { }
+                try { if (Directory.Exists(oldExtractDir)) Directory.Delete(oldExtractDir, true); } catch { }
+                try { if (Directory.Exists(oldWorkRoot)) Directory.Delete(oldWorkRoot, true); } catch { }
+
+                var b3Mgr = new AutoSnapshotManager(b3RecDir);
+                var b3Rec = b3Mgr.TryFindLatestValid("user_A");
+                using (var formAfterCrash = new BottomExamBarForm(null, "testing", "excel", false, "off", new System.Drawing.Size(1366, 768)))
+                {
+                    formAfterCrash.SuppressOfficeLaunchForSelfTest = true;
+                    formAfterCrash.SetTestSessionContext("user_A", remainingSec: 3000);
+                    if (b3Rec.HasValue)
+                        formAfterCrash.RestoreFromRecovery(b3Rec.Value.Manifest, b3Rec.Value.DocumentPath);
+
+                    Assert("B3.1 LMS .mospractice package recovers even after %TEMP% download & extract dir wiped",
+                        formAfterCrash.CurrentExamForTest != null && formAfterCrash.CurrentExamForTest.Id == "b3-multi-lms",
+                        $"exam={(formAfterCrash.CurrentExamForTest?.Id ?? "null")}");
+
+                    bool onProj2 = formAfterCrash.CurrentProjIdxForTest == 1
+                        && formAfterCrash.ProjectWorkFilesForTest.ContainsKey("p2")
+                        && File.Exists(formAfterCrash.ProjectWorkFilesForTest["p2"]);
+                    Assert("B3.2 Restores active Project 2 work file (index=1) instead of leaving Project 1 starter",
+                        onProj2,
+                        $"projIdx={formAfterCrash.CurrentProjIdxForTest} keys={string.Join(",", formAfterCrash.ProjectWorkFilesForTest.Keys)}");
+
+                    int recoveredScore = formAfterCrash.CurrentExamForTest != null ? formAfterCrash.EvaluateAllForTest().Score1000 : -1;
+                    Assert("B3.3 Previously submitted Project 1 snapshot + recovered Project 2 both score 1000/1000",
+                        recoveredScore == 1000,
+                        $"score1000={recoveredScore}");
+
+                    Assert("B3.4 Testing RemainingSeconds == 0 stays 0 on recovery (never resets to 3000)",
+                        formAfterCrash.RemainingSecForTest == 0,
+                        $"remainingSec={formAfterCrash.RemainingSecForTest}");
+                }
+            }
+            finally
+            {
+                AutoSnapshotManager.RootDirOverrideForTest = null;
+            }
         }
         finally
         {

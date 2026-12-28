@@ -10,7 +10,8 @@ public sealed record LoadedExamPackage(
     string AppKind,
     string Mode,
     string AttemptId,
-    string ServerUrl);
+    string ServerUrl,
+    string SourcePackagePath = "");
 
 /// <summary>
 /// Unified package loader for .mospractice (v2 ZIP), .expractice (legacy ZIP), and .json exams.
@@ -38,10 +39,10 @@ public static class MosPackageLoader
         {
             var exam = Exam.Load(full);
             var app = Grader.NormalizeApp(exam.App, exam.Projects.FirstOrDefault()?.Template);
-            return new LoadedExamPackage(exam, Path.GetDirectoryName(full) ?? "", app, fallbackMode, "", "");
+            return new LoadedExamPackage(exam, Path.GetDirectoryName(full) ?? "", app, fallbackMode, "", "", full);
         }
 
-        if (ext is ".mospractice" or ".expractice" or ".zip")
+        if (ext is ".certilab" or ".mospractice" or ".expractice" or ".zip")
         {
             var extractRoot = Path.Combine(Path.GetTempPath(), "MosPracticePkg", Guid.NewGuid().ToString("N")[..10]);
             Directory.CreateDirectory(extractRoot);
@@ -94,7 +95,7 @@ public static class MosPackageLoader
 
             var exam = Exam.Load(examJsonPath);
             var app = Grader.NormalizeApp(string.IsNullOrWhiteSpace(manifestApp) ? exam.App : manifestApp, exam.Projects.FirstOrDefault()?.Template);
-            return new LoadedExamPackage(exam, extractRoot, app, mode, attemptId, serverUrl);
+            return new LoadedExamPackage(exam, extractRoot, app, mode, attemptId, serverUrl, full);
         }
 
         throw new InvalidOperationException($"Định dạng tệp '{ext}' không được hỗ trợ. Vui lòng chọn tệp .mospractice, .expractice hoặc .json.");

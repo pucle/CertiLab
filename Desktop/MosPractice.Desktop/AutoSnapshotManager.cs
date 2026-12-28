@@ -1,8 +1,15 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 namespace MosPractice.Desktop;
+
+public sealed class SubmittedProjectSnapshot
+{
+    public string FileName { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+}
 
 public sealed class RecoveryManifest
 {
@@ -12,6 +19,7 @@ public sealed class RecoveryManifest
     public string ExamId { get; set; } = "";
     public string ExamTitle { get; set; } = "";
     public string ExamPath { get; set; } = "";
+    public string PackageCacheFileName { get; set; } = "";
     public string AppKind { get; set; } = "excel";
     public string Mode { get; set; } = "training";
     public string ProjectId { get; set; } = "";
@@ -21,6 +29,8 @@ public sealed class RecoveryManifest
     public int RemainingSeconds { get; set; }
     public string[] FlaggedTasks { get; set; } = Array.Empty<string>();
     public string[] DoneTasks { get; set; } = Array.Empty<string>();
+    public string[] SkippedTasks { get; set; } = Array.Empty<string>();
+    public Dictionary<string, SubmittedProjectSnapshot> SubmittedProjects { get; set; } = new();
     public string DocumentFileName { get; set; } = "";
     public string DocumentSha256 { get; set; } = "";
     public int Generation { get; set; }
@@ -42,15 +52,17 @@ public sealed record SnapshotSaveResult(bool Ok, int Generation, string? Sha256,
 public sealed class AutoSnapshotManager
 {
     public const int MaxGenerations = 3;
+    public static string? RootDirOverrideForTest { get; set; }
     private readonly string _rootDir;
     private int _nextSlot;
     private bool _inProgress;
 
     public AutoSnapshotManager(string? rootDirOverride = null)
     {
-        _rootDir = string.IsNullOrWhiteSpace(rootDirOverride)
+        var chosen = !string.IsNullOrWhiteSpace(rootDirOverride) ? rootDirOverride : RootDirOverrideForTest;
+        _rootDir = string.IsNullOrWhiteSpace(chosen)
             ? Path.Combine(AppBrand.DataDir, "Recovery")
-            : rootDirOverride!;
+            : chosen!;
     }
 
     public string RootDir => _rootDir;
@@ -119,7 +131,13 @@ public sealed class AutoSnapshotManager
 
             var metaFinal = Path.Combine(_rootDir, $"meta_{safe}_v{slot}.json");
             var metaTmp = metaFinal + ".tmp";
-            File.WriteAllText(metaTmp, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            var metaBytes = new UTF8Encoding(false).GetBytes(
+                JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+            using (var mfs = new FileStream(metaTmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                mfs.Write(metaBytes, 0, metaBytes.Length);
+                mfs.Flush(flushToDisk: true);
+            }
             File.Move(metaTmp, metaFinal, overwrite: true);
             _nextSlot++;
 
@@ -189,13 +207,121 @@ public sealed class AutoSnapshotManager
         return best.Manifest != null ? (best.Manifest, best.DocPath) : null;
     }
 
+    public string CacheExamPackage(string sessionKey, string? sourcePackagePath, string? extractedBaseDir = null)
+    {
+        try
+        {
+            Directory.CreateDirectory(_rootDir);
+            var safe = SafeKey(sessionKey);
+            if (!string.IsNullOrWhiteSpace(sourcePackagePath) && File.Exists(sourcePackagePath))
+            {
+                var ext = Path.GetExtension(sourcePackagePath).ToLowerInvariant();
+                if (ext is ".certilab" or ".mospractice" or ".expractice" or ".zip")
+                {
+                    var pkgName = $"pkg_{safe}{ext}";
+                    var dst = Path.Combine(_rootDir, pkgName);
+                    var tmp = dst + ".tmp";
+                    using (var src = new FileStream(sourcePackagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var outFs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        src.CopyTo(outFs);
+                        outFs.Flush(flushToDisk: true);
+                    }
+                    File.Move(tmp, dst, overwrite: true);
+                    return pkgName;
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(extractedBaseDir) && Directory.Exists(extractedBaseDir)
+                && File.Exists(Path.Combine(extractedBaseDir, "exam.json")))
+            {
+                var pkgName = $"pkg_{safe}.mospractice";
+                var dst = Path.Combine(_rootDir, pkgName);
+                var tmp = dst + ".tmp";
+                if (File.Exists(tmp)) File.Delete(tmp);
+                ZipFile.CreateFromDirectory(extractedBaseDir, tmp);
+                File.Move(tmp, dst, overwrite: true);
+                return pkgName;
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    public SubmittedProjectSnapshot? SaveSubmittedProject(string sessionKey, string projectId, string submittedFilePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(submittedFilePath) || !File.Exists(submittedFilePath)) return null;
+            Directory.CreateDirectory(_rootDir);
+            var safe = SafeKey(sessionKey);
+            var safeProj = SafeKey(projectId);
+            var ext = Path.GetExtension(submittedFilePath);
+            if (string.IsNullOrWhiteSpace(ext)) ext = ".xlsx";
+            var fileName = $"sub_{safe}_{safeProj}{ext}";
+            var finalPath = Path.Combine(_rootDir, fileName);
+            var tmpPath = finalPath + ".tmp";
+            using (var src = new FileStream(submittedFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                src.CopyTo(dst);
+                dst.Flush(flushToDisk: true);
+            }
+            var sha = ComputeSha256(tmpPath);
+            File.Move(tmpPath, finalPath, overwrite: true);
+            return new SubmittedProjectSnapshot { FileName = fileName, Sha256 = sha };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public string? TryResolvePackagePath(RecoveryManifest m)
+    {
+        if (!string.IsNullOrWhiteSpace(m.PackageCacheFileName))
+        {
+            var cached = Path.Combine(_rootDir, m.PackageCacheFileName);
+            if (File.Exists(cached)) return cached;
+        }
+        if (!string.IsNullOrWhiteSpace(m.ExamPath) && File.Exists(m.ExamPath))
+            return m.ExamPath;
+        return null;
+    }
+
+    public Dictionary<string, string> RestoreSubmittedProjects(RecoveryManifest m, string destWorkRoot)
+    {
+        var restored = new Dictionary<string, string>();
+        if (m.SubmittedProjects == null || m.SubmittedProjects.Count == 0) return restored;
+        Directory.CreateDirectory(destWorkRoot);
+        foreach (var (projId, entry) in m.SubmittedProjects)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(entry.FileName)) continue;
+                var src = Path.Combine(_rootDir, entry.FileName);
+                if (!File.Exists(src)) continue;
+                if (!string.IsNullOrWhiteSpace(entry.Sha256) &&
+                    !string.Equals(ComputeSha256(src), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var dst = Path.Combine(destWorkRoot, $"submitted_{SafeKey(projId)}{Path.GetExtension(entry.FileName)}");
+                File.Copy(src, dst, overwrite: true);
+                restored[projId] = dst;
+            }
+            catch { }
+        }
+        return restored;
+    }
+
     public void ClearSession(string sessionKey)
     {
         if (!Directory.Exists(_rootDir)) return;
         var safe = SafeKey(sessionKey);
-        foreach (var f in Directory.EnumerateFiles(_rootDir, $"*_{safe}_v*"))
+        foreach (var pattern in new[] { $"*_{safe}_v*", $"pkg_{safe}*", $"sub_{safe}_*" })
         {
-            try { File.Delete(f); } catch { }
+            foreach (var f in Directory.EnumerateFiles(_rootDir, pattern))
+            {
+                try { File.Delete(f); } catch { }
+            }
         }
     }
 }
