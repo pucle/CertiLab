@@ -541,7 +541,15 @@ public sealed class ApiClient : IDisposable
                 }
                 catch
                 {
-                    consumed.Add(sf);
+                    // Quarantine corrupt spool file instead of silently deleting so forensic data is preserved
+                    try
+                    {
+                        File.Move(sf, sf + ".corrupt", overwrite: true);
+                    }
+                    catch
+                    {
+                        // Leave untouched if temporarily locked
+                    }
                 }
             }
             if (modified)

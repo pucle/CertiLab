@@ -1173,6 +1173,19 @@ internal static class ResilienceSelfTest
                     Assert("C6.1 MSSV login calls /api/lms/auth/login with {studentCode} contract (never /api/lms/auth/student-login)",
                         c6Ok && c6LoginPath == "/api/lms/auth/login" && c6LoginBody.Contains("\"studentCode\""),
                         $"path='{c6LoginPath}' ok={c6Ok} err='{c6Err}'");
+
+                    // F1.1: Corrupt spool file is quarantined to .corrupt instead of silently deleted
+                    var f1SpoolDir = Path.Combine(Path.GetDirectoryName(c4Queue)!, "pending-spool");
+                    Directory.CreateDirectory(f1SpoolDir);
+                    var f1BadSpool = Path.Combine(f1SpoolDir, "spool_99999999999999999999_bad.json");
+                    File.WriteAllText(f1BadSpool, "{not-valid-json-corrupt-spool");
+                    _ = ApiClient.GetPendingItems("user_c4"); // triggers DrainSpoolIntoQueueLocked()
+                    bool badGoneFromSpool = !File.Exists(f1BadSpool);
+                    bool badQuarantined = File.Exists(f1BadSpool + ".corrupt")
+                        && File.ReadAllText(f1BadSpool + ".corrupt").Contains("not-valid-json-corrupt-spool");
+                    Assert("F1.1 Corrupt spool file is quarantined to .corrupt instead of silently deleted",
+                        badGoneFromSpool && badQuarantined,
+                        $"gone={badGoneFromSpool} quarantined={badQuarantined}");
                 }
                 finally
                 {
