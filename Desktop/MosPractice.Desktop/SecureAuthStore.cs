@@ -208,10 +208,15 @@ public static class SecureAuthStore
         ExamEngine.ExamLibrary.ClearAllLegacyAndCurrentAuthTokens();
     }
 
-    public static async Task<SavedAuthSession> LoginAsync(string serverUrl, string usernameOrCode, string password, bool isStudentMssv)
+    public static async Task<SavedAuthSession> LoginAsync(
+        string serverUrl,
+        string usernameOrCode,
+        string password,
+        bool isStudentMssv,
+        HttpClient? httpClientOverride = null)
     {
         var baseUrl = serverUrl.Trim().TrimEnd('/');
-        var url = isStudentMssv ? $"{baseUrl}/api/lms/auth/student-login" : $"{baseUrl}/api/lms/auth/login";
+        var url = $"{baseUrl}/api/lms/auth/login";
         object body = isStudentMssv
             ? new { studentCode = usernameOrCode.Trim() }
             : new { username = usernameOrCode.Trim(), password };
@@ -220,7 +225,8 @@ public static class SecureAuthStore
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
         };
-        using var resp = await Http.SendAsync(req);
+        var client = httpClientOverride ?? Http;
+        using var resp = await client.SendAsync(req);
         var raw = await resp.Content.ReadAsStringAsync();
         if (!resp.IsSuccessStatusCode)
             throw new InvalidOperationException($"Đăng nhập thất bại ({(int)resp.StatusCode}): {ExtractError(raw)}");

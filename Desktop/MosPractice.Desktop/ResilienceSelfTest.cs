@@ -1135,6 +1135,44 @@ internal static class ResilienceSelfTest
                     Assert("C4.3 Closing app while awaiting server cancels wait promptly, skips report dialog on disposed form, and preserves submission in Queue or Recovery",
                         settledPromptlyOnClose && !reportAttemptedAfterClose && preservedInQueueOrRecovery && queuedCount >= 1,
                         $"settledPromptly={settledPromptlyOnClose} reportAfterClose={reportAttemptedAfterClose} queued={queuedCount} hasRec={hasRec}");
+
+                    // C6.1: MSSV login MUST call /api/lms/auth/login (NOT non-existent /api/lms/auth/student-login -> 404)
+                    string c6LoginPath = "";
+                    string c6LoginBody = "";
+                    using var c6Handler = new TestHttpHandler(req =>
+                    {
+                        c6LoginPath = req.RequestUri?.AbsolutePath ?? "";
+                        c6LoginBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+                        if (c6LoginPath == "/api/lms/auth/login" && c6LoginBody.Contains("SV202601"))
+                        {
+                            return new HttpResponseMessage(HttpStatusCode.OK)
+                            {
+                                Content = new StringContent(
+                                    """{"token":"tok_mssv_ok","user":{"id":"stu_cls1_SV202601","displayName":"Nguyen A","role":"student","studentCode":"SV202601"}}""",
+                                    Encoding.UTF8,
+                                    "application/json")
+                            };
+                        }
+                        return new HttpResponseMessage(HttpStatusCode.NotFound)
+                        {
+                            Content = new StringContent("""{"detail":"Not Found"}""", Encoding.UTF8, "application/json")
+                        };
+                    });
+                    using var c6Http = new HttpClient(c6Handler);
+                    bool c6Ok = false;
+                    string c6Err = "";
+                    try
+                    {
+                        var c6Sess = await SecureAuthStore.LoginAsync(mockBase, "SV202601", "", isStudentMssv: true, httpClientOverride: c6Http);
+                        c6Ok = c6Sess.IsSignedIn && c6Sess.UserId == "stu_cls1_SV202601";
+                    }
+                    catch (Exception ex)
+                    {
+                        c6Err = ex.Message;
+                    }
+                    Assert("C6.1 MSSV login calls /api/lms/auth/login with {studentCode} contract (never /api/lms/auth/student-login)",
+                        c6Ok && c6LoginPath == "/api/lms/auth/login" && c6LoginBody.Contains("\"studentCode\""),
+                        $"path='{c6LoginPath}' ok={c6Ok} err='{c6Err}'");
                 }
                 finally
                 {
