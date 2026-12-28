@@ -44,6 +44,11 @@ internal static class Program
             Environment.ExitCode = ResilienceSelfTest.RunAll();
             return;
         }
+        if (args.Length >= 4 && args[0].Equals("--self-test-flush-proc", StringComparison.OrdinalIgnoreCase))
+        {
+            Environment.ExitCode = ResilienceSelfTest.RunChildFlushWorker(args[1], args[2], int.TryParse(args[3], out var ms) ? ms : 350);
+            return;
+        }
 
         for (int i = 0; i < args.Length - 1; i++)
         {

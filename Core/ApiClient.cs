@@ -68,6 +68,7 @@ public sealed class ApiClient : IDisposable
     private readonly HttpClient _http;
     private readonly object _wakeLock = new();
     private static readonly object QueueFileLock = new();
+    private static readonly SemaphoreSlim InProcessFlushGate = new(1, 1);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastAwakeUtc = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<bool>> _inFlightWake = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _pingCounts = new(StringComparer.OrdinalIgnoreCase);
@@ -360,11 +361,44 @@ public sealed class ApiClient : IDisposable
         try { PendingQueueChanged?.Invoke(); } catch { }
     }
 
+    private static FileStream? TryAcquireCrossProcessLock(string lockPath, int maxWaitMs)
+    {
+        var dir = Path.GetDirectoryName(lockPath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (maxWaitMs <= 0 || sw.ElapsedMilliseconds >= maxWaitMs)
+                    return null;
+                Thread.Sleep(10);
+            }
+        }
+    }
+
+    private static T WithQueueRwLock<T>(Func<T> action)
+    {
+        lock (QueueFileLock)
+        {
+            using var rw = TryAcquireCrossProcessLock(PendingQueuePath + ".rw.lock", maxWaitMs: 1500);
+            return action();
+        }
+    }
+
     private static List<PendingSyncItem> ReadQueueInternal()
     {
         var items = new List<PendingSyncItem>();
-        if (!File.Exists(PendingQueuePath)) return items;
-        foreach (var line in File.ReadAllLines(PendingQueuePath))
+        var path = PendingQueuePath;
+        if (!File.Exists(path)) return items;
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+        string? line;
+        while ((line = sr.ReadLine()) != null)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             try
@@ -404,25 +438,34 @@ public sealed class ApiClient : IDisposable
             if (File.Exists(path)) File.Delete(path);
             return;
         }
-        var tmp = path + ".tmp";
-        var lines = items.Select(it => JsonSerializer.Serialize(new
+        var tmp = path + $".{Environment.ProcessId}.tmp";
+        var sb = new StringBuilder();
+        foreach (var it in items)
         {
-            id = it.Id,
-            userId = it.UserId,
-            attemptId = it.AttemptId,
-            examTitle = it.ExamTitle,
-            score1000 = it.Score1000,
-            baseUrl = it.BaseUrl,
-            path = it.Path,
-            body = it.Body,
-            idempotencyKey = it.IdempotencyKey,
-            status = it.Status,
-            retryCount = it.RetryCount,
-            nextRetryUtc = it.NextRetryUtc.ToString("O"),
-            lastError = it.LastError,
-            queuedAtUtc = it.QueuedAtUtc
-        }));
-        File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
+            sb.AppendLine(JsonSerializer.Serialize(new
+            {
+                id = it.Id,
+                userId = it.UserId,
+                attemptId = it.AttemptId,
+                examTitle = it.ExamTitle,
+                score1000 = it.Score1000,
+                baseUrl = it.BaseUrl,
+                path = it.Path,
+                body = it.Body,
+                idempotencyKey = it.IdempotencyKey,
+                status = it.Status,
+                retryCount = it.RetryCount,
+                nextRetryUtc = it.NextRetryUtc.ToString("O"),
+                lastError = it.LastError,
+                queuedAtUtc = it.QueuedAtUtc
+            }));
+        }
+        var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush(flushToDisk: true);
+        }
         File.Move(tmp, path, overwrite: true);
     }
 
@@ -437,9 +480,9 @@ public sealed class ApiClient : IDisposable
 
     public static List<PendingSyncItem> GetPendingItems(string? currentUserId = null)
     {
-        lock (QueueFileLock)
+        try
         {
-            try
+            return WithQueueRwLock(() =>
             {
                 var all = ReadQueueInternal();
                 if (string.IsNullOrWhiteSpace(currentUserId))
@@ -447,9 +490,9 @@ public sealed class ApiClient : IDisposable
                 return all.Where(x =>
                     string.IsNullOrWhiteSpace(x.UserId) ||
                     string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)).ToList();
-            }
-            catch { return new List<PendingSyncItem>(); }
+            });
         }
+        catch { return new List<PendingSyncItem>(); }
     }
 
     public static void EnqueuePendingPost(
@@ -463,14 +506,14 @@ public sealed class ApiClient : IDisposable
         int score1000 = 0,
         string? lastError = null)
     {
-        lock (QueueFileLock)
+        try
         {
-            try
+            WithQueueRwLock(() =>
             {
                 var items = ReadQueueInternal();
                 // Deduplicate by idempotencyKey so retries never create duplicate queue lines
                 if (items.Any(x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal)))
-                    return;
+                    return 0;
                 items.Add(new PendingSyncItem
                 {
                     UserId = userId ?? "",
@@ -488,9 +531,10 @@ public sealed class ApiClient : IDisposable
                     QueuedAtUtc = DateTimeOffset.UtcNow.ToString("O")
                 });
                 WriteQueueAtomicInternal(items);
-            }
-            catch { }
+                return 1;
+            });
         }
+        catch { }
     }
 
     public async Task<int> FlushPendingPostsAsync(string? bearerToken = null, CancellationToken ct = default)
@@ -511,75 +555,104 @@ public sealed class ApiClient : IDisposable
             return new SyncFlushResult(0, rem, 0, "Đang ở chế độ offline.");
         }
 
-        List<PendingSyncItem> all;
-        lock (QueueFileLock)
+        // 1. Strict single-flush mutual exclusion across threads AND across OS processes (Desktop + Add-in)
+        if (!await InProcessFlushGate.WaitAsync(0, ct).ConfigureAwait(false))
         {
-            all = ReadQueueInternal();
+            return new SyncFlushResult(0, GetPendingItems(currentUserId).Count, 0, "Đang đồng bộ ở luồng khác.");
         }
-        if (all.Count == 0) return new SyncFlushResult(0, 0, 0);
 
-        var keep = new List<PendingSyncItem>();
-        int sent = 0, failed = 0;
-        string? lastErr = null;
-        var now = DateTimeOffset.UtcNow;
-
-        foreach (var item in all)
+        try
         {
-            // Strict account isolation on shared lab machines: NEVER send another user's queued work!
-            bool belongsToCurrentUser = string.IsNullOrWhiteSpace(item.UserId)
-                || (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(item.UserId, currentUserId, StringComparison.OrdinalIgnoreCase));
-            if (!belongsToCurrentUser)
+            using var xprocFlushLock = TryAcquireCrossProcessLock(PendingQueuePath + ".flush.lock", maxWaitMs: 0);
+            if (xprocFlushLock == null)
             {
-                keep.Add(item);
-                continue;
+                return new SyncFlushResult(0, GetPendingItems(currentUserId).Count, 0, "Đang đồng bộ ở tiến trình khác.");
             }
 
-            if (!forceNow && item.NextRetryUtc > now)
-            {
-                keep.Add(item);
-                continue;
-            }
+            List<PendingSyncItem> snapshot = WithQueueRwLock(ReadQueueInternal);
+            if (snapshot.Count == 0) return new SyncFlushResult(0, 0, 0);
 
-            try
+            var sentKeys = new HashSet<string>(StringComparer.Ordinal);
+            var sentIds = new HashSet<string>(StringComparer.Ordinal);
+            var failedUpdates = new Dictionary<string, (int RetryCount, string Status, string LastError, DateTimeOffset NextRetryUtc)>(StringComparer.Ordinal);
+
+            int sent = 0, failed = 0;
+            string? lastErr = null;
+            var now = DateTimeOffset.UtcNow;
+
+            foreach (var item in snapshot)
             {
-                var payloadObj = JsonSerializer.Deserialize<JsonElement>(item.Body);
-                var resp = await PostJsonAsync(item.BaseUrl, item.Path, payloadObj, bearerToken, item.IdempotencyKey, queueOnFailure: false, ct: ct).ConfigureAwait(false);
-                if (resp.Ok)
-                {
-                    sent++;
+                bool belongsToCurrentUser = string.IsNullOrWhiteSpace(item.UserId)
+                    || (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(item.UserId, currentUserId, StringComparison.OrdinalIgnoreCase));
+                if (!belongsToCurrentUser)
                     continue;
-                }
-                failed++;
-                item.RetryCount++;
-                item.Status = resp.StatusCode == 401 ? "failed" : "pending";
-                item.LastError = resp.StatusCode == 401
-                    ? "Phiên đăng nhập hết hạn — vui lòng đăng nhập lại."
-                    : (resp.Error ?? $"HTTP {resp.StatusCode}");
-                item.NextRetryUtc = DateTimeOffset.UtcNow + ComputeBackoff(item.RetryCount);
-                lastErr = item.LastError;
-                keep.Add(item);
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                item.RetryCount++;
-                item.Status = "failed";
-                item.LastError = ex.Message;
-                item.NextRetryUtc = DateTimeOffset.UtcNow + ComputeBackoff(item.RetryCount);
-                lastErr = ex.Message;
-                keep.Add(item);
-            }
-        }
 
-        lock (QueueFileLock)
-        {
-            try { WriteQueueAtomicInternal(keep); } catch { }
+                if (!forceNow && item.NextRetryUtc > now)
+                    continue;
+
+                try
+                {
+                    var payloadObj = JsonSerializer.Deserialize<JsonElement>(item.Body);
+                    var resp = await PostJsonAsync(item.BaseUrl, item.Path, payloadObj, bearerToken, item.IdempotencyKey, queueOnFailure: false, ct: ct).ConfigureAwait(false);
+                    if (resp.Ok)
+                    {
+                        sent++;
+                        if (!string.IsNullOrEmpty(item.IdempotencyKey)) sentKeys.Add(item.IdempotencyKey);
+                        if (!string.IsNullOrEmpty(item.Id)) sentIds.Add(item.Id);
+                        continue;
+                    }
+                    failed++;
+                    int nextRetry = item.RetryCount + 1;
+                    string nextStatus = resp.StatusCode == 401 ? "failed" : "pending";
+                    string errText = resp.StatusCode == 401
+                        ? "Phiên đăng nhập hết hạn — vui lòng đăng nhập lại."
+                        : (resp.Error ?? $"HTTP {resp.StatusCode}");
+                    failedUpdates[item.IdempotencyKey] = (nextRetry, nextStatus, errText, DateTimeOffset.UtcNow + ComputeBackoff(nextRetry));
+                    lastErr = errText;
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    int nextRetry = item.RetryCount + 1;
+                    failedUpdates[item.IdempotencyKey] = (nextRetry, "failed", ex.Message, DateTimeOffset.UtcNow + ComputeBackoff(nextRetry));
+                    lastErr = ex.Message;
+                }
+            }
+
+            // 2. Re-read current queue from disk under lock and ONLY remove items actually sent (preserving any mid-flush EnqueuePendingPost!)
+            int remainingForUser = WithQueueRwLock(() =>
+            {
+                var fresh = ReadQueueInternal();
+                var merged = new List<PendingSyncItem>(fresh.Count);
+                foreach (var cur in fresh)
+                {
+                    if ((!string.IsNullOrEmpty(cur.IdempotencyKey) && sentKeys.Contains(cur.IdempotencyKey))
+                        || (!string.IsNullOrEmpty(cur.Id) && sentIds.Contains(cur.Id)))
+                    {
+                        continue; // Successfully synced -> remove ONLY this item
+                    }
+                    if (!string.IsNullOrEmpty(cur.IdempotencyKey) && failedUpdates.TryGetValue(cur.IdempotencyKey, out var upd))
+                    {
+                        cur.RetryCount = upd.RetryCount;
+                        cur.Status = upd.Status;
+                        cur.LastError = upd.LastError;
+                        cur.NextRetryUtc = upd.NextRetryUtc;
+                    }
+                    merged.Add(cur);
+                }
+                WriteQueueAtomicInternal(merged);
+                return merged.Count(x =>
+                    string.IsNullOrWhiteSpace(x.UserId) ||
+                    (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)));
+            });
+
+            NotifyQueueChanged();
+            return new SyncFlushResult(sent, remainingForUser, failed, lastErr);
         }
-        NotifyQueueChanged();
-        int remainingForUser = keep.Count(x =>
-            string.IsNullOrWhiteSpace(x.UserId) ||
-            (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)));
-        return new SyncFlushResult(sent, remainingForUser, failed, lastErr);
+        finally
+        {
+            InProcessFlushGate.Release();
+        }
     }
 
     public void Dispose() => _http.Dispose();

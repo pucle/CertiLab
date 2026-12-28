@@ -194,6 +194,101 @@ internal static class ResilienceSelfTest
                 && receivedBody.Contains("recoveredAfterCrash"),
                 $"sent={flushA.Sent} rem={flushA.Remaining} err={flushA.LastError} posts={serverPostCount} idem={receivedIdemKey} auth={receivedAuth}");
             Assert("3d. Queue is clean after successful flush", ApiClient.GetPendingItems("user_A").Count == 0);
+
+            // --- Blocker #2A: Enqueue during active async flush MUST NOT lose newly added items ---
+            ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_b2_first/sync-result", "{\"score1000\":710}",
+                "sync:user_A:att_b2_first", userId: "user_A", attemptId: "att_b2_first", examTitle: "Exam First", score1000: 710);
+
+            var postEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releasePost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var slowFlushHandler = new AsyncTestHttpHandler(async req =>
+            {
+                if ((req.RequestUri?.AbsolutePath ?? "") == "/health")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+
+                postEntered.TrySetResult();
+                await releasePost.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+            });
+            using var slowFlushClient = new ApiClient(slowFlushHandler);
+            var inFlightFlush = slowFlushClient.FlushPendingPostsDetailedAsync("tok_A", "user_A", forceNow: true);
+            await postEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Student submits a second exam offline while the first flush is awaiting network response!
+            ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_b2_second/sync-result", "{\"score1000\":880}",
+                "sync:user_A:att_b2_second", userId: "user_A", attemptId: "att_b2_second", examTitle: "Exam Second", score1000: 880);
+
+            releasePost.TrySetResult();
+            var b2aFlushRes = await inFlightFlush;
+            var afterB2a = ApiClient.GetPendingItems("user_A");
+            Assert("B2.1 Selective post-flush delete preserves item enqueued mid-flush",
+                b2aFlushRes.Sent == 1 && afterB2a.Count == 1 && afterB2a[0].AttemptId == "att_b2_second",
+                $"sent={b2aFlushRes.Sent} remainingCount={afterB2a.Count}");
+
+            // Clean up att_b2_second and test B2.2: two concurrent in-process flushes only run 1 flush
+            int b2InProcPosts = 0;
+            using var inProcRaceHandler = new AsyncTestHttpHandler(async req =>
+            {
+                if ((req.RequestUri?.AbsolutePath ?? "") == "/health")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                Interlocked.Increment(ref b2InProcPosts);
+                await Task.Delay(250);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+            });
+            using var raceClient = new ApiClient(inProcRaceHandler);
+            // Ensure att_b2_second is in queue (re-enqueue if B2.1 bug wiped it during RED run)
+            ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_b2_second/sync-result", "{\"score1000\":880}",
+                "sync:user_A:att_b2_second", userId: "user_A", attemptId: "att_b2_second", examTitle: "Exam Second", score1000: 880);
+            await Task.WhenAll(
+                raceClient.FlushPendingPostsDetailedAsync("tok_A", "user_A", forceNow: true),
+                raceClient.FlushPendingPostsDetailedAsync("tok_A", "user_A", forceNow: true));
+            Assert("B2.2 Concurrent in-process flushes allow only 1 active flush (posts=1)",
+                b2InProcPosts == 1 && ApiClient.GetPendingItems("user_A").Count == 0,
+                $"inProcPosts={b2InProcPosts}");
+
+            // --- Blocker #2B: Cross-process mutual exclusion across TWO real OS processes ---
+            ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_b2_xproc/sync-result", "{\"score1000\":910}",
+                "sync:user_A:att_b2_xproc", userId: "user_A", attemptId: "att_b2_xproc", examTitle: "CrossProc Exam", score1000: 910);
+            var hitLog = Path.Combine(tmp, "xproc_hits.log");
+            var exePath = Environment.ProcessPath!;
+            var childStartInfo = new System.Diagnostics.ProcessStartInfo(exePath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            childStartInfo.ArgumentList.Add("--self-test-flush-proc");
+            childStartInfo.ArgumentList.Add(queueFile);
+            childStartInfo.ArgumentList.Add(hitLog);
+            childStartInfo.ArgumentList.Add("450");
+
+            using var parentXProcHandler = new AsyncTestHttpHandler(async req =>
+            {
+                if ((req.RequestUri?.AbsolutePath ?? "") == "/health")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                AppendHitLine(hitLog, "PARENT_POST");
+                await Task.Delay(450);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+            });
+            using var parentXProcClient = new ApiClient(parentXProcHandler);
+
+            using var childProc = System.Diagnostics.Process.Start(childStartInfo)!;
+            // Give child ~80ms so both processes overlap on the flush window
+            await Task.Delay(80);
+            var parentFlushTask = parentXProcClient.FlushPendingPostsDetailedAsync("tok_A", "user_A", forceNow: true);
+            await Task.WhenAll(parentFlushTask, childProc.WaitForExitAsync());
+
+            var xprocHits = File.Exists(hitLog)
+                ? File.ReadAllLines(hitLog).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray()
+                : Array.Empty<string>();
+            Assert("B2.3 Cross-process flush lock ensures at most 1 flush across 2 OS processes",
+                xprocHits.Length == 1 && ApiClient.GetPendingItems("user_A").Count == 0,
+                $"xprocHits={xprocHits.Length} ({string.Join(",", xprocHits)}) rem={ApiClient.GetPendingItems("user_A").Count}");
         }
         finally
         {
@@ -205,9 +300,49 @@ internal static class ResilienceSelfTest
         return failed == 0 ? 0 : 1;
     }
 
+    public static int RunChildFlushWorker(string queueFile, string hitLogFile, int holdMs)
+    {
+        ApiClient.PendingQueuePathOverride = queueFile;
+        using var handler = new AsyncTestHttpHandler(async req =>
+        {
+            if ((req.RequestUri?.AbsolutePath ?? "") == "/health")
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+            AppendHitLine(hitLogFile, "CHILD_POST");
+            await Task.Delay(holdMs);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+        });
+        using var client = new ApiClient(handler);
+        client.FlushPendingPostsDetailedAsync("tok_A", "user_A", forceNow: true).GetAwaiter().GetResult();
+        return 0;
+    }
+
+    private static void AppendHitLine(string path, string line)
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+                var bytes = Encoding.UTF8.GetBytes(line + Environment.NewLine);
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+                return;
+            }
+            catch (IOException) { Thread.Sleep(10); }
+        }
+    }
+
     private sealed class TestHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(responder(request));
+    }
+
+    private sealed class AsyncTestHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => responder(request);
     }
 }
