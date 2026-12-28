@@ -54,8 +54,7 @@ public static class GradingTelemetry
     private static readonly Dictionary<string, List<double>> LatenciesMs = new(StringComparer.OrdinalIgnoreCase);
 
     public static string LogPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "logs", "grading-perf.log");
+        ExamLibrary.DataDir, "logs", "grading-perf.log");
 
     public static void Record(string appKind, string scope, double elapsedMs, bool cacheHit, string note = "")
     {

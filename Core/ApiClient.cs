@@ -78,9 +78,7 @@ public sealed class ApiClient : IDisposable
     private static string PendingQueuePath =>
         !string.IsNullOrWhiteSpace(PendingQueuePathOverride)
             ? PendingQueuePathOverride!
-            : Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CertiLab", "pending-sync.jsonl");
+            : Path.Combine(ExamLibrary.DataDir, "pending-sync.jsonl");
 
     public ApiClient(HttpMessageHandler? handler = null)
     {

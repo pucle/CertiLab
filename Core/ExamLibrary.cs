@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace ExamEngine;
 
@@ -28,49 +29,331 @@ public static class ExamLibrary
     /// <summary>Địa chỉ Server LMS/Live mặc định biên dịch sẵn trong mã nguồn (có thể ghi đè qua settings/lms-server.txt/biến môi trường).</summary>
     public const string DefaultServerUrl = "http://localhost:8000";
 
+    public const string MigrationMarkerFileName = ".migration-v2.done";
+    private static readonly object MigrationSync = new();
     static bool _migratedLegacyDataDir;
 
+    /// <summary>Chỉ dùng trong self-test để cô lập thư mục %LOCALAPPDATA% giả lập, không đụng dữ liệu thật trên máy.</summary>
+    public static string? LocalAppDataRootOverride { get; set; }
+
+    public static string ResolveLocalAppDataRoot() =>
+        !string.IsNullOrWhiteSpace(LocalAppDataRootOverride)
+            ? LocalAppDataRootOverride!
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+    public static void ResetMigrationCacheForTesting() => _migratedLegacyDataDir = false;
+
+    public static string LegacyMosPracticeDataDir =>
+        Path.Combine(ResolveLocalAppDataRoot(), "MosPractice");
+
     public static string LegacyDataDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ExcelPractice");
+        Path.Combine(ResolveLocalAppDataRoot(), "ExcelPractice");
+
+    private static readonly string[] SingleMigratedFiles =
+    {
+        "desktop-prefs.json",
+        "saved-session.json",
+        "history.json",
+        "stats.json",
+        "resume.json",
+        "live_session.json",
+        "settings.json",
+        "update-prefs.json",
+        "auth.dpapi",
+        "auth-session.dat",
+        "auth.dat",
+        "lms-server.txt",
+        "web-url.txt",
+        "preferred-app.txt",
+    };
+
+    private static readonly string[] MigratedSubDirs =
+    {
+        "Exams",
+        "Inbox",
+        "History",
+        "PendingExamSubmissions",
+        "sessions",
+        "live",
+        "Recovery",
+    };
 
     public static string DataDir
     {
         get
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice");
-            if (!_migratedLegacyDataDir)
+            var dir = Path.Combine(ResolveLocalAppDataRoot(), "CertiLab");
+            Directory.CreateDirectory(dir);
+            EnsureDataMigrated();
+            return dir;
+        }
+    }
+
+    /// <summary>
+    /// Chuyển dữ liệu người dùng từ %LOCALAPPDATA%\MosPractice và \ExcelPractice sang \CertiLab ĐÚNG MỘT LẦN.
+    /// - Gộp history.jsonl và pending-sync.jsonl khử trùng lặp, bỏ qua dòng JSON hỏng mà không làm mất dòng hợp lệ.
+    /// - Không ghi đè file mới hơn ở CertiLab bằng file cũ hơn; từ chối file JSON hỏng ở thư mục cũ.
+    /// - Không xóa file gốc ở MosPractice/ExcelPractice.
+    /// - Ghi file đánh dấu .migration-v2.done sau khi hoàn tất để dữ liệu đã gửi/đã xóa/đã đăng xuất không bao giờ sống lại.
+    /// </summary>
+    public static void EnsureDataMigrated()
+    {
+        if (_migratedLegacyDataDir) return;
+        lock (MigrationSync)
+        {
+            if (_migratedLegacyDataDir) return;
+            try
             {
+                var target = Path.Combine(ResolveLocalAppDataRoot(), "CertiLab");
+                Directory.CreateDirectory(target);
+                var markerPath = Path.Combine(target, MigrationMarkerFileName);
+                if (File.Exists(markerPath))
+                {
+                    _migratedLegacyDataDir = true;
+                    return;
+                }
+
+                var legacyRoots = new[] { LegacyMosPracticeDataDir, LegacyDataDir };
+
+                // 1. Merge JSONL files (oldest -> newest -> current CertiLab) without losing entries or breaking on corrupt lines
+                MergeJsonlFiles(
+                    new[] { LegacyDataDir, LegacyMosPracticeDataDir, target },
+                    Path.Combine(target, "history.jsonl"),
+                    isHistory: true);
+
+                MergeJsonlFiles(
+                    new[] { LegacyDataDir, LegacyMosPracticeDataDir, target },
+                    Path.Combine(target, "pending-sync.jsonl"),
+                    isHistory: false);
+
+                // 2. Migrate single config / session / auth files, keeping newest valid copy
+                foreach (var fileName in SingleMigratedFiles)
+                {
+                    string? bestSrc = null;
+                    DateTime bestSrcUtc = DateTime.MinValue;
+                    foreach (var root in legacyRoots)
+                    {
+                        if (!Directory.Exists(root)) continue;
+                        var candidate = Path.Combine(root, fileName);
+                        if (!IsValidCandidateFile(candidate)) continue;
+                        var mtime = File.GetLastWriteTimeUtc(candidate);
+                        if (bestSrc == null || mtime > bestSrcUtc)
+                        {
+                            bestSrc = candidate;
+                            bestSrcUtc = mtime;
+                        }
+                    }
+                    if (bestSrc == null) continue;
+
+                    var dst = Path.Combine(target, fileName);
+                    bool dstValid = IsValidCandidateFile(dst);
+                    DateTime dstUtc = dstValid ? File.GetLastWriteTimeUtc(dst) : DateTime.MinValue;
+                    if (!dstValid || bestSrcUtc > dstUtc)
+                    {
+                        CopyFileAtomicPreserveTime(bestSrc, dst, bestSrcUtc);
+                    }
+                }
+
+                // 3. Migrate subdirectories recursively without deleting legacy sources
+                foreach (var sub in MigratedSubDirs)
+                {
+                    foreach (var root in legacyRoots)
+                    {
+                        var srcSub = Path.Combine(root, sub);
+                        if (!Directory.Exists(srcSub)) continue;
+                        CopyDirectorySafe(srcSub, Path.Combine(target, sub));
+                    }
+                }
+
+                // 4. Write persistent marker ONLY after migration succeeds
+                var markerTmp = markerPath + ".tmp";
+                File.WriteAllText(markerTmp, JsonSerializer.Serialize(new
+                {
+                    version = 2,
+                    completedAtUtc = DateTime.UtcNow.ToString("O")
+                }));
+                File.Move(markerTmp, markerPath, overwrite: true);
                 _migratedLegacyDataDir = true;
+            }
+            catch
+            {
+                // Leave marker absent if target directory was inaccessible so next startup can retry safely.
+            }
+        }
+    }
+
+    private static bool IsValidCandidateFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            var fi = new FileInfo(path);
+            if (fi.Length <= 0) return false;
+            if (path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                using var _ = JsonDocument.Parse(File.ReadAllText(path));
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CopyFileAtomicPreserveTime(string src, string dst, DateTime srcUtc)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(dst);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = dst + ".mig.tmp";
+            File.Copy(src, tmp, overwrite: true);
+            File.Move(tmp, dst, overwrite: true);
+            File.SetLastWriteTimeUtc(dst, srcUtc);
+        }
+        catch { }
+    }
+
+    private static void CopyDirectorySafe(string srcDir, string dstDir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (var f in Directory.EnumerateFiles(srcDir))
+            {
+                if (!IsValidCandidateFile(f)) continue;
+                var srcUtc = File.GetLastWriteTimeUtc(f);
+                var dstF = Path.Combine(dstDir, Path.GetFileName(f));
+                bool dstValid = IsValidCandidateFile(dstF);
+                DateTime dstUtc = dstValid ? File.GetLastWriteTimeUtc(dstF) : DateTime.MinValue;
+                if (!dstValid || srcUtc > dstUtc)
+                {
+                    CopyFileAtomicPreserveTime(f, dstF, srcUtc);
+                }
+            }
+            foreach (var sub in Directory.EnumerateDirectories(srcDir))
+            {
+                CopyDirectorySafe(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+            }
+        }
+        catch { }
+    }
+
+    private static void MergeJsonlFiles(string[] orderedDirs, string dstFile, bool isHistory)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var entries = new List<(string SortKey, int Order, string RawLine)>();
+        bool anySourceExisted = false;
+        int order = 0;
+
+        foreach (var dir in orderedDirs)
+        {
+            var p = Path.Combine(dir, Path.GetFileName(dstFile));
+            if (!File.Exists(p)) continue;
+            anySourceExisted = true;
+            string[] lines;
+            try { lines = File.ReadAllLines(p); }
+            catch { continue; }
+
+            foreach (var raw in lines)
+            {
+                var trimmed = raw.Trim();
+                if (trimmed.Length == 0) continue;
                 try
                 {
-                    if (Directory.Exists(LegacyDataDir))
+                    using var doc = JsonDocument.Parse(trimmed);
+                    var r = doc.RootElement;
+                    if (r.ValueKind != JsonValueKind.Object) continue;
+
+                    string dedupeKey;
+                    string sortKey = "";
+                    if (isHistory)
                     {
-                        Directory.CreateDirectory(dir);
-                        foreach (var name in new[] { "settings.json", "lms-server.txt", "history.json" })
+                        var at = r.TryGetProperty("at", out var a) ? (a.GetString() ?? "") : "";
+                        var app = r.TryGetProperty("app", out var ap) ? (ap.GetString() ?? "") : "";
+                        var title = r.TryGetProperty("title", out var t) ? (t.GetString() ?? "") : "";
+                        var mode = r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "") : "";
+                        var sc = r.TryGetProperty("score1000", out var s) && s.TryGetInt32(out var sv) ? sv.ToString() : "";
+                        sortKey = at;
+                        dedupeKey = !string.IsNullOrEmpty(at) || !string.IsNullOrEmpty(title)
+                            ? $"{at}|{app.ToLowerInvariant()}|{title}|{mode.ToLowerInvariant()}|{sc}"
+                            : trimmed;
+                    }
+                    else
+                    {
+                        var ik = r.TryGetProperty("idempotencyKey", out var ip) ? (ip.GetString() ?? "")
+                               : r.TryGetProperty("IdempotencyKey", out var ip2) ? (ip2.GetString() ?? "") : "";
+                        dedupeKey = !string.IsNullOrEmpty(ik) ? ik : trimmed;
+                    }
+
+                    if (seen.Add(dedupeKey))
+                    {
+                        entries.Add((sortKey, order++, trimmed));
+                    }
+                }
+                catch
+                {
+                    // Skip corrupt JSON line without losing valid lines.
+                }
+            }
+        }
+
+        if (!anySourceExisted) return;
+
+        if (isHistory)
+        {
+            entries = entries
+                .OrderBy(e => e.SortKey, StringComparer.Ordinal)
+                .ThenBy(e => e.Order)
+                .ToList();
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
+            var tmp = dstFile + ".mig.tmp";
+            File.WriteAllLines(tmp, entries.Select(e => e.RawLine));
+            File.Move(tmp, dstFile, overwrite: true);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Xóa LmsToken trong settings.json ở CẢ 3 thư mục (CertiLab, MosPractice, ExcelPractice) khi người dùng đăng xuất.
+    /// </summary>
+    public static void ClearAllLegacyAndCurrentAuthTokens()
+    {
+        var root = ResolveLocalAppDataRoot();
+        foreach (var folder in new[] { "CertiLab", "MosPractice", "ExcelPractice" })
+        {
+            var settingsFile = Path.Combine(root, folder, "settings.json");
+            if (!File.Exists(settingsFile)) continue;
+            try
+            {
+                var node = JsonNode.Parse(File.ReadAllText(settingsFile)) as JsonObject;
+                if (node == null) continue;
+                bool changed = false;
+                foreach (var key in node.Select(kv => kv.Key).ToList())
+                {
+                    if (string.Equals(key, "LmsToken", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var cur = node[key]?.GetValue<string>();
+                        if (!string.IsNullOrEmpty(cur))
                         {
-                            var src = Path.Combine(LegacyDataDir, name);
-                            var dst = Path.Combine(dir, name);
-                            if (File.Exists(src) && !File.Exists(dst)) File.Copy(src, dst, overwrite: false);
-                        }
-                        foreach (var sub in new[] { "Exams", "Inbox", "History" })
-                        {
-                            var srcSub = Path.Combine(LegacyDataDir, sub);
-                            var dstSub = Path.Combine(dir, sub);
-                            if (Directory.Exists(srcSub))
-                            {
-                                Directory.CreateDirectory(dstSub);
-                                foreach (var f in Directory.GetFiles(srcSub, "*", SearchOption.TopDirectoryOnly))
-                                {
-                                    var dst = Path.Combine(dstSub, Path.GetFileName(f));
-                                    if (!File.Exists(dst)) File.Copy(f, dst, overwrite: false);
-                                }
-                            }
+                            node[key] = "";
+                            changed = true;
                         }
                     }
                 }
-                catch { }
+                if (changed)
+                {
+                    var tmp = settingsFile + ".tmp";
+                    File.WriteAllText(tmp, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                    File.Move(tmp, settingsFile, overwrite: true);
+                }
             }
-            return dir;
+            catch { }
         }
     }
     public static string DefaultDir => Path.Combine(DataDir, "Exams");
@@ -117,7 +400,7 @@ public static class ExamLibrary
         Add(GetLms().url);
         Add(Environment.GetEnvironmentVariable("MOSPRACTICE_SERVER_URL"));
         Add(Environment.GetEnvironmentVariable("EXCELPRACTICE_SERVER_URL"));
-        foreach (var dir in new[] { baseDir, AppContext.BaseDirectory, DataDir, LegacyDataDir }) Add(ReadServerFile(dir));
+        foreach (var dir in new[] { baseDir, AppContext.BaseDirectory, DataDir, Path.Combine(LegacyMosPracticeDataDir, "App"), LegacyMosPracticeDataDir, LegacyDataDir }) Add(ReadServerFile(dir));
         Add(DefaultServerUrl);
         return list;
     }

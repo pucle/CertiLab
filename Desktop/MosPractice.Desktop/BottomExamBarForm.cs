@@ -876,11 +876,14 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             "powerpoint" => "mo310-sample-1.json",
             _ => "mo210-sample-1.json"
         };
-        var localApp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "App");
+        var certiApp = Path.Combine(AppBrand.DataDir, "App");
+        var localApp = Path.Combine(AppBrand.LegacyMosPracticeDir, "App");
         var roots = new[]
         {
             Path.Combine(AppContext.BaseDirectory, "Exams", "Samples"),
             Path.Combine(AppContext.BaseDirectory, "Samples"),
+            Path.Combine(certiApp, "Exams", "Samples"),
+            Path.Combine(certiApp, "Samples"),
             Path.Combine(localApp, "Exams", "Samples"),
             Path.Combine(localApp, "Samples"),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "AddIn", "Exams", "Samples")),

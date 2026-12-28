@@ -69,21 +69,13 @@ public sealed class DesktopHomeForm : Form
     private readonly Dictionary<string, Button> _navBtns = new();
     private MyItemsPanel? _embeddedMyItems;
 
-    private static string PrefsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "desktop-prefs.json");
+    private static string PrefsPath => Path.Combine(AppBrand.DataDir, "desktop-prefs.json");
 
-    private static string UserExamsDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "Exams");
+    private static string UserExamsDir => Path.Combine(AppBrand.DataDir, "Exams");
 
-    private static string HistoryPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "history.jsonl");
+    private static string HistoryPath => Path.Combine(AppBrand.DataDir, "history.jsonl");
 
-    private static string SavedSessionPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "saved-session.json");
+    private static string SavedSessionPath => Path.Combine(AppBrand.DataDir, "saved-session.json");
 
     private static bool En => DesktopStrings.IsEnglish;
 
@@ -1079,18 +1071,25 @@ public sealed class DesktopHomeForm : Form
         var list = new List<HistoryEntry>();
         try
         {
+            AppBrand.EnsureDataMigrated();
             if (!File.Exists(HistoryPath)) return list;
-            foreach (var line in File.ReadAllLines(HistoryPath).Reverse().Take(10))
+            foreach (var line in File.ReadAllLines(HistoryPath).Reverse())
             {
-                using var d = JsonDocument.Parse(line);
-                var r = d.RootElement;
-                list.Add(new HistoryEntry(
-                    r.TryGetProperty("at", out var a) ? (a.GetString() ?? "") : "",
-                    r.TryGetProperty("app", out var ap) ? SubjectTheme.NormalizeApp(ap.GetString()) : "excel",
-                    r.TryGetProperty("title", out var t) ? (t.GetString() ?? "") : "",
-                    r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "training") : "training",
-                    r.TryGetProperty("score1000", out var sc) ? sc.GetInt32() : 0,
-                    r.TryGetProperty("passed", out var pa) && pa.GetBoolean()));
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                try
+                {
+                    using var d = JsonDocument.Parse(line);
+                    var r = d.RootElement;
+                    list.Add(new HistoryEntry(
+                        r.TryGetProperty("at", out var a) ? (a.GetString() ?? "") : "",
+                        r.TryGetProperty("app", out var ap) ? SubjectTheme.NormalizeApp(ap.GetString()) : "excel",
+                        r.TryGetProperty("title", out var t) ? (t.GetString() ?? "") : "",
+                        r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "training") : "training",
+                        r.TryGetProperty("score1000", out var sc) ? sc.GetInt32() : 0,
+                        r.TryGetProperty("passed", out var pa) && pa.GetBoolean()));
+                    if (list.Count >= 10) break;
+                }
+                catch { }
             }
         }
         catch { }

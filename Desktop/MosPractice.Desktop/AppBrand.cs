@@ -29,7 +29,7 @@ public static class AppBrand
         get
         {
             var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                ExamEngine.ExamLibrary.ResolveLocalAppDataRoot(),
                 "CertiLab");
             Directory.CreateDirectory(dir);
             return dir;
@@ -37,11 +37,11 @@ public static class AppBrand
     }
 
     public static string LegacyMosPracticeDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        ExamEngine.ExamLibrary.ResolveLocalAppDataRoot(),
         "MosPractice");
 
     public static string LegacyExcelPracticeDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        ExamEngine.ExamLibrary.ResolveLocalAppDataRoot(),
         "ExcelPractice");
 
     /// <summary>
@@ -119,61 +119,12 @@ public static class AppBrand
         return DefaultWebBaseUrl;
     }
 
-    private static readonly string[] MigratedFiles =
-    {
-        "desktop-prefs.json",
-        "saved-session.json",
-        "history.jsonl",
-        "history.json",
-        "auth.dpapi",
-        "auth-session.dat",
-        "auth.dat",
-        "lms-server.txt",
-        "web-url.txt",
-        "settings.json",
-        "preferred-app.txt",
-    };
-
-    private static bool _migrationDone;
+    public static void ResetMigrationCacheForTesting() =>
+        ExamEngine.ExamLibrary.ResetMigrationCacheForTesting();
 
     /// <summary>
-    /// Chuyển dữ liệu cũ một lần duy nhất (không ghi đè file đã có ở CertiLab).
+    /// Chuyển dữ liệu cũ đúng một lần duy nhất (có file đánh dấu .migration-v2.done, gộp history.jsonl, không ghi đè file mới bằng file cũ).
     /// </summary>
-    public static void EnsureDataMigrated()
-    {
-        if (_migrationDone) return;
-        _migrationDone = true;
-        try
-        {
-            var target = DataDir;
-            foreach (var legacyRoot in new[] { LegacyMosPracticeDir, LegacyExcelPracticeDir })
-            {
-                if (!Directory.Exists(legacyRoot)) continue;
-                foreach (var file in MigratedFiles)
-                {
-                    var src = Path.Combine(legacyRoot, file);
-                    var dst = Path.Combine(target, file);
-                    if (File.Exists(src) && !File.Exists(dst))
-                    {
-                        try { File.Copy(src, dst, overwrite: false); } catch { }
-                    }
-                }
-                var legacyExams = Path.Combine(legacyRoot, "Exams");
-                if (Directory.Exists(legacyExams))
-                {
-                    var dstExams = Path.Combine(target, "Exams");
-                    Directory.CreateDirectory(dstExams);
-                    foreach (var f in Directory.EnumerateFiles(legacyExams))
-                    {
-                        var dstF = Path.Combine(dstExams, Path.GetFileName(f));
-                        if (!File.Exists(dstF))
-                        {
-                            try { File.Copy(f, dstF, overwrite: false); } catch { }
-                        }
-                    }
-                }
-            }
-        }
-        catch { }
-    }
+    public static void EnsureDataMigrated() =>
+        ExamEngine.ExamLibrary.EnsureDataMigrated();
 }

@@ -41,24 +41,27 @@ public static class UpdateService
 
     public static UpdateCheckResult? LastCheckResult { get; private set; }
 
-    public static string AppDataDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice");
+    public static string AppDataDir => AppBrand.DataDir;
 
-    public static string ExpectedInstallDir => Path.Combine(AppDataDir, "App");
+    public static string ExpectedInstallDir => Path.Combine(AppBrand.LegacyMosPracticeDir, "App");
+    private static string CertiLabInstallDir => Path.Combine(AppDataDir, "App");
     public static string LogsDir => Path.Combine(AppDataDir, "logs");
     public static string UpdateLogPath => Path.Combine(LogsDir, "update.log");
     public static string PendingExcelRestartFlagPath => Path.Combine(AppDataDir, "pending-excel-restart.flag");
+    private static string LegacyPendingExcelRestartFlagPath => Path.Combine(AppBrand.LegacyMosPracticeDir, "pending-excel-restart.flag");
     private static string UpdatePrefsPath => Path.Combine(AppDataDir, "update-prefs.json");
 
     public static string RunningExePath => Environment.ProcessPath ?? AppContext.BaseDirectory;
 
     public static bool IsRunningFromExpectedInstallDir =>
-        Path.GetFullPath(RunningExePath).StartsWith(Path.GetFullPath(ExpectedInstallDir), StringComparison.OrdinalIgnoreCase);
+        Path.GetFullPath(RunningExePath).StartsWith(Path.GetFullPath(ExpectedInstallDir), StringComparison.OrdinalIgnoreCase)
+        || Path.GetFullPath(RunningExePath).StartsWith(Path.GetFullPath(CertiLabInstallDir), StringComparison.OrdinalIgnoreCase);
 
     public static bool HasLegacyExcelPracticeDir =>
-        Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ExcelPractice", "App"));
+        Directory.Exists(Path.Combine(AppBrand.LegacyExcelPracticeDir, "App"));
 
-    public static bool IsPendingExcelRestart => File.Exists(PendingExcelRestartFlagPath);
+    public static bool IsPendingExcelRestart =>
+        File.Exists(PendingExcelRestartFlagPath) || File.Exists(LegacyPendingExcelRestartFlagPath);
 
     public static string CurrentVersion
     {

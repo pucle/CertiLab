@@ -31,7 +31,7 @@ public static class DockDiagLogger
     {
         Enabled = enabled;
         if (!enabled) return;
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "logs");
+        var dir = Path.Combine(AppBrand.DataDir, "logs");
         Directory.CreateDirectory(dir);
         _logPath = string.IsNullOrWhiteSpace(customLogPath)
             ? Path.Combine(dir, $"dock-diag-{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}.log")

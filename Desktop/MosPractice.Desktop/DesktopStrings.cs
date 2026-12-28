@@ -14,9 +14,14 @@ public static class DesktopStrings
 {
     private static bool? _isEnglish;
 
-    private static string PrefsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "desktop-prefs.json");
+    private static string PrefsPath
+    {
+        get
+        {
+            AppBrand.EnsureDataMigrated();
+            return Path.Combine(AppBrand.DataDir, "desktop-prefs.json");
+        }
+    }
 
     public static bool IsEnglish
     {

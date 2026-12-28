@@ -22,9 +22,14 @@ public sealed class FirstRunWizardDialog : Form
     private readonly Button _btnNext = new();
     private readonly string _serverUrl;
 
-    private static string PrefsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MosPractice", "desktop-prefs.json");
+    private static string PrefsPath
+    {
+        get
+        {
+            AppBrand.EnsureDataMigrated();
+            return Path.Combine(AppBrand.DataDir, "desktop-prefs.json");
+        }
+    }
 
     public static bool ShouldShow()
     {
@@ -57,7 +62,8 @@ public sealed class FirstRunWizardDialog : Form
     {
         try
         {
-            var appTxt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "preferred-app.txt");
+            AppBrand.EnsureDataMigrated();
+            var appTxt = Path.Combine(AppBrand.DataDir, "preferred-app.txt");
             if (File.Exists(appTxt))
                 return SubjectTheme.NormalizeApp(File.ReadAllText(appTxt).Trim());
             if (File.Exists(PrefsPath))

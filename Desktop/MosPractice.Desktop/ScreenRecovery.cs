@@ -82,10 +82,10 @@ public static class ScreenRecovery
 
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
-    private static string StateDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice");
+    private static string StateDir => AppBrand.DataDir;
 
     public static string ActiveMarkerPath => Path.Combine(StateDir, "appbar-active.json");
+    private static string LegacyActiveMarkerPath => Path.Combine(AppBrand.LegacyMosPracticeDir, "appbar-active.json");
 
     public sealed class ActiveAppBarMarker
     {
@@ -190,6 +190,7 @@ public static class ScreenRecovery
     public static void ClearActiveMarker()
     {
         try { if (File.Exists(ActiveMarkerPath)) File.Delete(ActiveMarkerPath); } catch { }
+        try { if (File.Exists(LegacyActiveMarkerPath)) File.Delete(LegacyActiveMarkerPath); } catch { }
     }
 
     public static void ForceRemoveAppBarHwnd(IntPtr hwnd)
@@ -283,9 +284,10 @@ public static class ScreenRecovery
         bool healed = false;
         try
         {
-            if (File.Exists(ActiveMarkerPath))
+            var markerFile = File.Exists(ActiveMarkerPath) ? ActiveMarkerPath : (File.Exists(LegacyActiveMarkerPath) ? LegacyActiveMarkerPath : "");
+            if (!string.IsNullOrEmpty(markerFile))
             {
-                var m = JsonSerializer.Deserialize<ActiveAppBarMarker>(File.ReadAllText(ActiveMarkerPath));
+                var m = JsonSerializer.Deserialize<ActiveAppBarMarker>(File.ReadAllText(markerFile));
                 bool alive = false;
                 if (m != null && m.Pid > 0 && m.Pid != Environment.ProcessId)
                 {

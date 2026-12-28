@@ -88,8 +88,7 @@ public static class SessionOpener
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(45) };
 
-    public static string LogPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MosPractice", "logs", "open-session.log");
+    public static string LogPath => Path.Combine(AppBrand.DataDir, "logs", "open-session.log");
 
     public static void Log(string msg)
     {

@@ -497,6 +497,175 @@ internal static class ResilienceSelfTest
                 && remainingRaw.Any(l => l.Contains("att_unclaimed_other") && l.Contains("\"userId\":\"\""))
                 && remainingRaw.Any(l => l.Contains("/api/attempts/start") && l.Contains("\"userId\":\"\"")),
                 $"sent={claimRes.Sent} rem={claimRes.Remaining} paths={string.Join(",", b4ClaimPaths)} rawLen={remainingRaw.Length}");
+
+            // -----------------------------------------------------------------
+            // BLOCKER #6 REPRODUCTION SUITE:
+            // One-time %LOCALAPPDATA% migration, history.jsonl deduplicated merge,
+            // newer-file & corrupt-JSON guard, non-resurrection after delete,
+            // 3-dir Logout (CertiLab + MosPractice + ExcelPractice), and unified CertiLab DataDir.
+            // -----------------------------------------------------------------
+            var prevAppDataOverride = ExamLibrary.LocalAppDataRootOverride;
+            var b6Root = Path.Combine(tmp, "b6_appdata");
+            try
+            {
+                ExamLibrary.LocalAppDataRootOverride = b6Root;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+
+                // B6.1: ExamLibrary.DataDir (shared by Core & Excel-DNA Add-in) must write to CertiLab
+                var examLibDir = ExamLibrary.DataDir;
+                Assert("B6.1 ExamLibrary.DataDir points to %LOCALAPPDATA%\\CertiLab (shared with Excel-DNA Add-in)",
+                    string.Equals(Path.GetFileName(examLibDir.TrimEnd('\\', '/')), "CertiLab", StringComparison.OrdinalIgnoreCase),
+                    $"actual={examLibDir}");
+
+                // Setup B6.2 + B6.3 + B6.4 in a fresh sandboxed root (no pre-existing .migration-v2.done marker)
+                var b6MigRoot = Path.Combine(tmp, "b6_mig_appdata");
+                ExamLibrary.LocalAppDataRootOverride = b6MigRoot;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                var dirCerti = Path.Combine(b6MigRoot, "CertiLab");
+                var dirMos = Path.Combine(b6MigRoot, "MosPractice");
+                var dirExcel = Path.Combine(b6MigRoot, "ExcelPractice");
+                Directory.CreateDirectory(dirCerti);
+                Directory.CreateDirectory(dirMos);
+                Directory.CreateDirectory(dirExcel);
+
+                // History files across all 3 directories (with duplicate + corrupt JSON line)
+                File.WriteAllLines(Path.Combine(dirCerti, "history.jsonl"), new[]
+                {
+                    "{\"at\":\"2026-12-27T10:00:00Z\",\"app\":\"excel\",\"title\":\"Exam C1\",\"mode\":\"training\",\"score1000\":800,\"passed\":true}",
+                    "{corrupt_line_in_certilab",
+                    "{\"at\":\"2026-12-27T11:00:00Z\",\"app\":\"word\",\"title\":\"Exam C2\",\"mode\":\"testing\",\"score1000\":900,\"passed\":true}"
+                });
+                File.WriteAllLines(Path.Combine(dirMos, "history.jsonl"), new[]
+                {
+                    "{\"at\":\"2026-12-25T09:00:00Z\",\"app\":\"excel\",\"title\":\"Exam M1\",\"mode\":\"training\",\"score1000\":700,\"passed\":true}",
+                    "{\"at\":\"2026-12-27T10:00:00Z\",\"app\":\"excel\",\"title\":\"Exam C1\",\"mode\":\"training\",\"score1000\":800,\"passed\":true}",
+                    "{corrupt_line_in_mos",
+                    "{\"at\":\"2026-12-26T09:30:00Z\",\"app\":\"powerpoint\",\"title\":\"Exam M2\",\"mode\":\"testing\",\"score1000\":750,\"passed\":true}"
+                });
+                File.WriteAllLines(Path.Combine(dirExcel, "history.jsonl"), new[]
+                {
+                    "{\"at\":\"2026-12-20T08:00:00Z\",\"app\":\"excel\",\"title\":\"Exam E0\",\"mode\":\"training\",\"score1000\":650,\"passed\":false}"
+                });
+
+                // Newer vs older JSON files + corrupt newer legacy file
+                var tOld = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
+                var tNew = new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Utc);
+
+                var certiSession = Path.Combine(dirCerti, "saved-session.json");
+                var mosSession = Path.Combine(dirMos, "saved-session.json");
+                File.WriteAllText(certiSession, "{\"examId\":\"new-certilab\"}");
+                File.SetLastWriteTimeUtc(certiSession, tNew);
+                File.WriteAllText(mosSession, "{\"examId\":\"old-mos\"}");
+                File.SetLastWriteTimeUtc(mosSession, tOld);
+
+                var certiPrefs = Path.Combine(dirCerti, "desktop-prefs.json");
+                var mosPrefs = Path.Combine(dirMos, "desktop-prefs.json");
+                File.WriteAllText(certiPrefs, "{\"uiLang\":\"vi\"}");
+                File.SetLastWriteTimeUtc(certiPrefs, tOld);
+                File.WriteAllText(mosPrefs, "{\"uiLang\":\"en\"}");
+                File.SetLastWriteTimeUtc(mosPrefs, tNew);
+
+                var certiSettings = Path.Combine(dirCerti, "settings.json");
+                var mosSettings = Path.Combine(dirMos, "settings.json");
+                File.WriteAllText(certiSettings, "{\"Language\":\"vi\"}");
+                File.SetLastWriteTimeUtc(certiSettings, tOld);
+                File.WriteAllText(mosSettings, "{corrupt_newer_settings_json");
+                File.SetLastWriteTimeUtc(mosSettings, tNew);
+
+                AppBrand.EnsureDataMigrated();
+
+                var mergedHistLines = File.ReadAllLines(Path.Combine(dirCerti, "history.jsonl"))
+                    .Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+                var recentLoaded = CertiLabWebHomeForm.LoadRecentHistory();
+                Assert("B6.2 Merges history.jsonl across CertiLab/MosPractice/ExcelPractice (deduped, skips corrupt lines, preserves source files)",
+                    mergedHistLines.Length == 5
+                    && recentLoaded.Count == 5
+                    && File.Exists(Path.Combine(dirMos, "history.jsonl"))
+                    && File.Exists(Path.Combine(dirExcel, "history.jsonl")),
+                    $"mergedLines={mergedHistLines.Length} recentLoaded={recentLoaded.Count}");
+
+                var markerPath = Path.Combine(dirCerti, ".migration-v2.done");
+                var afterSession = File.ReadAllText(certiSession);
+                var afterPrefs = File.ReadAllText(certiPrefs);
+                var afterSettings = File.ReadAllText(certiSettings);
+                Assert("B6.3 Preserves newer target JSON, upgrades older target from newer valid legacy, rejects corrupt newer legacy & writes marker",
+                    afterSession.Contains("new-certilab", StringComparison.Ordinal)
+                    && afterPrefs.Contains("\"en\"", StringComparison.Ordinal)
+                    && afterSettings.Contains("\"vi\"", StringComparison.Ordinal)
+                    && File.Exists(markerPath),
+                    $"session={afterSession} prefs={afterPrefs} settings={afterSettings} marker={File.Exists(markerPath)}");
+
+                // B6.4: Delete saved-session.json in CertiLab, simulate app restart -> must NOT resurrect from MosPractice!
+                File.Delete(certiSession);
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                AppBrand.EnsureDataMigrated();
+                Assert("B6.4 One-time marker prevents deleted/flushed files from resurrecting on app restart",
+                    !File.Exists(certiSession) && File.Exists(mosSession),
+                    $"certiSessionExists={File.Exists(certiSession)}");
+
+                // B6.5: Logout must clear auth in ALL THREE dirs (CertiLab, MosPractice, ExcelPractice);
+                // reopening app must stay logged out even if legacy dirs had auth.dpapi / auth-session.dat / settings.json LmsToken!
+                var b6LogoutRoot = Path.Combine(tmp, "b6_logout_appdata");
+                ExamLibrary.LocalAppDataRootOverride = b6LogoutRoot;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+
+                var loCerti = Path.Combine(b6LogoutRoot, "CertiLab");
+                var loMos = Path.Combine(b6LogoutRoot, "MosPractice");
+                var loExcel = Path.Combine(b6LogoutRoot, "ExcelPractice");
+                Directory.CreateDirectory(loCerti);
+                Directory.CreateDirectory(loMos);
+                Directory.CreateDirectory(loExcel);
+
+                SecureAuthStore.Save(new SavedAuthSession
+                {
+                    ServerUrl = "https://certilab.example",
+                    Token = "jwt_secret_123",
+                    UserId = "u_123",
+                    DisplayName = "Student One",
+                    Role = "student"
+                });
+                var dpapiBytes = File.ReadAllBytes(Path.Combine(loCerti, "auth.dpapi"));
+                foreach (var d in new[] { loCerti, loMos, loExcel })
+                {
+                    File.WriteAllBytes(Path.Combine(d, "auth.dpapi"), dpapiBytes);
+                    File.WriteAllBytes(Path.Combine(d, "auth-session.dat"), dpapiBytes);
+                    File.WriteAllBytes(Path.Combine(d, "auth.dat"), dpapiBytes);
+                    File.WriteAllText(Path.Combine(d, "settings.json"), "{\"LmsUrl\":\"https://certilab.example\",\"LmsToken\":\"addin_tok_123\",\"Language\":\"vi\"}");
+                }
+
+                AppBrand.EnsureDataMigrated();
+                var beforeLogout = SecureAuthStore.Load();
+                SecureAuthStore.Logout();
+
+                // Simulate full app reopen
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                AppBrand.EnsureDataMigrated();
+                var afterReopen = SecureAuthStore.Load();
+                var (_, addinTokAfterLogout, _) = ExamLibrary.GetLms();
+                bool anyLegacyAuthFileLeft = new[] { loCerti, loMos, loExcel }.Any(d =>
+                    File.Exists(Path.Combine(d, "auth.dpapi"))
+                    || File.Exists(Path.Combine(d, "auth-session.dat"))
+                    || File.Exists(Path.Combine(d, "auth.dat"))
+                    || File.ReadAllText(Path.Combine(d, "settings.json")).Contains("addin_tok_123", StringComparison.Ordinal));
+
+                Assert("B6.5 Logout invalidates auth across CertiLab/MosPractice/ExcelPractice; reopening app stays signed out",
+                    beforeLogout.IsSignedIn
+                    && !afterReopen.IsSignedIn
+                    && string.IsNullOrEmpty(addinTokAfterLogout)
+                    && !anyLegacyAuthFileLeft,
+                    $"before={beforeLogout.IsSignedIn} after={afterReopen.IsSignedIn} addinTok='{addinTokAfterLogout}' anyLegacyLeft={anyLegacyAuthFileLeft}");
+            }
+            finally
+            {
+                ExamLibrary.LocalAppDataRootOverride = prevAppDataOverride;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+            }
         }
         finally
         {

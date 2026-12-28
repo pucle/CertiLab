@@ -22,11 +22,12 @@ public sealed class SavedAuthSession
 /// </summary>
 public static class SecureAuthStore
 {
-    private static readonly string AppDir = AppBrand.DataDir;
-    private static readonly string LegacyAppDir = AppBrand.LegacyMosPracticeDir;
-    private static readonly string AuthPath = Path.Combine(AppDir, "auth.dpapi");
-    private static readonly string LegacyAuthPath = Path.Combine(LegacyAppDir, "auth.dpapi");
-    private static readonly string ServerTxtPath = Path.Combine(LegacyAppDir, "App", "lms-server.txt");
+    private static string AppDir => AppBrand.DataDir;
+    private static string LegacyAppDir => AppBrand.LegacyMosPracticeDir;
+    private static string LegacyExcelAppDir => AppBrand.LegacyExcelPracticeDir;
+    private static string AuthPath => Path.Combine(AppDir, "auth.dpapi");
+    private static string ServerTxtPath => Path.Combine(LegacyAppDir, "App", "lms-server.txt");
+    private static readonly string[] AuthFileNames = { "auth.dpapi", "auth-session.dat", "auth.dat" };
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     [StructLayout(LayoutKind.Sequential)]
@@ -81,7 +82,16 @@ public static class SecureAuthStore
 
     public static string ResolveDefaultServerUrl()
     {
-        foreach (var p in new[] { ServerTxtPath, Path.Combine(AppContext.BaseDirectory, "lms-server.txt"), Path.Combine(AppDir, "lms-server.txt") })
+        AppBrand.EnsureDataMigrated();
+        foreach (var p in new[]
+        {
+            Path.Combine(AppDir, "lms-server.txt"),
+            Path.Combine(AppDir, "App", "lms-server.txt"),
+            Path.Combine(AppContext.BaseDirectory, "lms-server.txt"),
+            ServerTxtPath,
+            Path.Combine(LegacyAppDir, "lms-server.txt"),
+            Path.Combine(LegacyExcelAppDir, "lms-server.txt"),
+        })
         {
             try
             {
@@ -101,19 +111,15 @@ public static class SecureAuthStore
     {
         try
         {
-            var path = File.Exists(AuthPath) ? AuthPath : (File.Exists(LegacyAuthPath) ? LegacyAuthPath : "");
-            if (!string.IsNullOrEmpty(path))
+            AppBrand.EnsureDataMigrated();
+            if (File.Exists(AuthPath))
             {
-                var plain = Unprotect(File.ReadAllBytes(path));
+                var plain = Unprotect(File.ReadAllBytes(AuthPath));
                 var session = JsonSerializer.Deserialize<SavedAuthSession>(Encoding.UTF8.GetString(plain));
                 if (session != null)
                 {
                     if (string.IsNullOrWhiteSpace(session.ServerUrl))
                         session.ServerUrl = ResolveDefaultServerUrl();
-                    if (path == LegacyAuthPath && !File.Exists(AuthPath))
-                    {
-                        try { Save(session); } catch { }
-                    }
                     return session;
                 }
             }
@@ -133,8 +139,19 @@ public static class SecureAuthStore
 
     public static void Logout()
     {
-        try { if (File.Exists(AuthPath)) File.Delete(AuthPath); } catch { }
-        try { if (File.Exists(LegacyAuthPath)) File.Delete(LegacyAuthPath); } catch { }
+        foreach (var dir in new[] { AppDir, LegacyAppDir, LegacyExcelAppDir })
+        {
+            foreach (var name in AuthFileNames)
+            {
+                try
+                {
+                    var p = Path.Combine(dir, name);
+                    if (File.Exists(p)) File.Delete(p);
+                }
+                catch { }
+            }
+        }
+        ExamEngine.ExamLibrary.ClearAllLegacyAndCurrentAuthTokens();
     }
 
     public static async Task<SavedAuthSession> LoginAsync(string serverUrl, string usernameOrCode, string password, bool isStudentMssv)

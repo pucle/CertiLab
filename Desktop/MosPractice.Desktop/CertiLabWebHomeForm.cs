@@ -399,25 +399,32 @@ public sealed class CertiLabWebHomeForm : Form
         return list;
     }
 
-    private static List<object> LoadRecentHistory()
+    internal static List<object> LoadRecentHistory()
     {
         var list = new List<object>();
         try
         {
+            AppBrand.EnsureDataMigrated();
             if (!File.Exists(HistoryPath)) return list;
-            foreach (var line in File.ReadAllLines(HistoryPath).Reverse().Take(5))
+            foreach (var line in File.ReadAllLines(HistoryPath).Reverse())
             {
-                using var d = JsonDocument.Parse(line);
-                var r = d.RootElement;
-                list.Add(new
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                try
                 {
-                    at = r.TryGetProperty("at", out var a) ? (a.GetString() ?? "") : "",
-                    app = r.TryGetProperty("app", out var ap) ? SubjectTheme.NormalizeApp(ap.GetString()) : "excel",
-                    title = r.TryGetProperty("title", out var t) ? (t.GetString() ?? "") : "",
-                    mode = r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "training") : "training",
-                    score1000 = r.TryGetProperty("score1000", out var sc) ? sc.GetInt32() : 0,
-                    passed = r.TryGetProperty("passed", out var pa) && pa.GetBoolean()
-                });
+                    using var d = JsonDocument.Parse(line);
+                    var r = d.RootElement;
+                    list.Add(new
+                    {
+                        at = r.TryGetProperty("at", out var a) ? (a.GetString() ?? "") : "",
+                        app = r.TryGetProperty("app", out var ap) ? SubjectTheme.NormalizeApp(ap.GetString()) : "excel",
+                        title = r.TryGetProperty("title", out var t) ? (t.GetString() ?? "") : "",
+                        mode = r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "training") : "training",
+                        score1000 = r.TryGetProperty("score1000", out var sc) ? sc.GetInt32() : 0,
+                        passed = r.TryGetProperty("passed", out var pa) && pa.GetBoolean()
+                    });
+                    if (list.Count >= 5) break;
+                }
+                catch { }
             }
         }
         catch { }

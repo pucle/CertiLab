@@ -21,7 +21,7 @@ internal static class ExamSessionController
         IEnumerable<string> flaggedTasks,
         IEnumerable<string> doneTasks)
     {
-        if (exam == null) return;
+        if (exam == null || string.IsNullOrWhiteSpace(currentExamPath)) return;
         try
         {
             var dir = Path.GetDirectoryName(sessionPath);
