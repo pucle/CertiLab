@@ -797,6 +797,155 @@ internal static class ResilienceSelfTest
                     && File.Exists(Path.Combine(c2MpCerti, ExamLibrary.MigrationMarkerFileName))
                     && leftoverTmpCount == 0,
                     $"childExit={childMig?.ExitCode} mpHist={mpHistCount} leftoverTmp={leftoverTmpCount}");
+
+                // -----------------------------------------------------------------
+                // COMMIT 3 SUITE:
+                // - Empty UserId recovered from JWT on Load(); if unrecoverable, SyncResultDetailedAsync still queues durably,
+                //   surfaces on Trang chủ after re-login, and only sends when server confirms exact owner!
+                // - Recovery cleared ONLY when server confirmed 200 OR item is verified durably on disk.
+                // - 403/404/422 responses keep item in queue with status="needs_attention" and zero infinite auto-retries.
+                // -----------------------------------------------------------------
+                var c3AuthRoot = Path.Combine(tmp, "c3_jwt_appdata");
+                ExamLibrary.LocalAppDataRootOverride = c3AuthRoot;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+
+                static string B64Url(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                var fakeJwt = $"{B64Url("{\"alg\":\"HS256\"}")}.{B64Url("{\"id\":\"u_jwt_recovered_77\",\"role\":\"student\"}")}.fakesig";
+                SecureAuthStore.Save(new SavedAuthSession
+                {
+                    ServerUrl = mockBase,
+                    Token = fakeJwt,
+                    UserId = "", // Simulates legacy auth.dpapi missing UserId
+                    DisplayName = "Học sinh nâng cấp",
+                    Role = "student"
+                });
+                var c3Loaded = SecureAuthStore.Load();
+                Assert("C3.1 Empty UserId in migrated auth.dpapi is automatically recovered from JWT payload on Load()",
+                    c3Loaded.IsSignedIn && c3Loaded.UserId == "u_jwt_recovered_77",
+                    $"isSignedIn={c3Loaded.IsSignedIn} userId='{c3Loaded.UserId}'");
+
+                // C3.2: Unrecoverable UserId (non-JWT/opaque broken token) -> queues durably -> visible on Trang chủ after re-login -> only owner (200) sends!
+                var c3QueueFile = Path.Combine(tmp, "c3_queue", "pending-sync.jsonl");
+                Directory.CreateDirectory(Path.GetDirectoryName(c3QueueFile)!);
+                ApiClient.PendingQueuePathOverride = c3QueueFile;
+
+                var brokenAuth = new SavedAuthSession
+                {
+                    ServerUrl = mockBase,
+                    Token = "opaque_non_jwt_token",
+                    UserId = "",
+                    DisplayName = "HS Mất UID"
+                };
+                var c3RelogResp = await SecureAuthStore.SyncResultDetailedAsync(
+                    brokenAuth,
+                    "att_c3_relogin_mine",
+                    new { score1000 = 860, earnedPoints = 8.6, maxPoints = 10.0, elapsedSeconds = 120 },
+                    examTitle: "MOS Excel Đề 1",
+                    score1000: 860);
+
+                var authUserB = new SavedAuthSession { ServerUrl = mockBase, Token = "tok_B", UserId = "user_B", DisplayName = "HS B" };
+                var authUserA = new SavedAuthSession { ServerUrl = mockBase, Token = "tok_A", UserId = "user_A", DisplayName = "HS A" };
+                var homeBannerForB_Before = CertiLabWebHomeForm.GetHomeUnclaimedSyncBanner(authUserB);
+
+                using var c3OwnerHandler = new TestHttpHandler(req =>
+                {
+                    var p = req.RequestUri?.AbsolutePath ?? "";
+                    if (p == "/health")
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                    var authHdr = req.Headers.Authorization?.Parameter ?? "";
+                    if (p.Contains("att_c3_relogin_mine", StringComparison.Ordinal) && authHdr == "tok_A")
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                    { Content = new StringContent("{\"detail\":\"Forbidden\"}", Encoding.UTF8, "application/json") };
+                });
+                using var c3OwnerClient = new ApiClient(c3OwnerHandler);
+                var claimByB = await c3OwnerClient.ClaimUnclaimedSyncResultsAsync(authUserB.Token, authUserB.UserId);
+                var homeBannerForB_AfterReject = CertiLabWebHomeForm.GetHomeUnclaimedSyncBanner(authUserB);
+                var homeBannerForA_AfterLogin = CertiLabWebHomeForm.GetHomeUnclaimedSyncBanner(authUserA);
+                var claimByA = await c3OwnerClient.ClaimUnclaimedSyncResultsAsync(authUserA.Token, authUserA.UserId);
+
+                Assert("C3.2 Unrecoverable UserId queues durably, shows on Trang chủ after login, blocks non-owner (403) & syncs when true owner logs in (200)",
+                    c3RelogResp.QueuedOffline
+                    && homeBannerForB_Before.Count == 1
+                    && claimByB.Sent == 0
+                    && homeBannerForB_AfterReject.Count == 0
+                    && homeBannerForA_AfterLogin.Count == 1
+                    && claimByA.Sent == 1
+                    && ApiClient.GetUnclaimedSyncResultCount() == 0,
+                    $"queued={c3RelogResp.QueuedOffline} bannerB1={homeBannerForB_Before.Count} claimB={claimByB.Sent} bannerB2={homeBannerForB_AfterReject.Count} bannerA={homeBannerForA_AfterLogin.Count} claimA={claimByA.Sent}");
+
+                // C3.3: Recovery is NEVER cleared unless server confirmed 200 OR item is verified durably on disk!
+                var c3RecDir = Path.Combine(tmp, "c3_recovery");
+                var c3Mgr = new AutoSnapshotManager(c3RecDir);
+                var c3Doc = Path.Combine(tmp, "c3_work.xlsx");
+                File.WriteAllText(c3Doc, "student-precious-work");
+                c3Mgr.SaveAtomicSnapshot("att_c3_keep", c3Doc, new RecoveryManifest
+                {
+                    UserId = "user_A",
+                    AttemptId = "att_c3_keep",
+                    ExamId = "mo210-sample-1",
+                    ExamTitle = "Keep Recovery Test",
+                    Mode = "testing",
+                    RemainingSeconds = 600
+                });
+                var notQueuedResp = new ApiResponse(false, 500, "", "Disk error", "idem-never-written", QueuedOffline: false);
+                var fakeQueuedResp = new ApiResponse(false, 500, "", "Lied flag", "idem-never-written", QueuedOffline: true);
+                bool clearedOnFailure = BottomExamBarForm.ClearRecoveryIfSafe(c3Mgr, "att_c3_keep", "att_c3_keep", notQueuedResp);
+                bool clearedOnFakeFlag = BottomExamBarForm.ClearRecoveryIfSafe(c3Mgr, "att_c3_keep", "att_c3_keep", fakeQueuedResp);
+                bool stillRecoverableBeforeDurable = c3Mgr.TryFindLatestValid("user_A").HasValue;
+
+                ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_c3_keep/sync-result", "{\"score1000\":770}",
+                    "idem-durably-written", userId: "user_A", attemptId: "att_c3_keep", score1000: 770);
+                var realQueuedResp = new ApiResponse(false, 503, "", "Queued", "idem-durably-written", QueuedOffline: true);
+                bool clearedAfterDurable = BottomExamBarForm.ClearRecoveryIfSafe(c3Mgr, "att_c3_keep", "att_c3_keep", realQueuedResp);
+                bool goneAfterDurable = !c3Mgr.TryFindLatestValid("user_A").HasValue;
+
+                Assert("C3.3 Recovery preserved when neither server 200 nor durable disk queue succeeded; cleared once durably queued",
+                    !clearedOnFailure
+                    && !clearedOnFakeFlag
+                    && stillRecoverableBeforeDurable
+                    && clearedAfterDurable
+                    && goneAfterDurable,
+                    $"cFail={clearedOnFailure} cFake={clearedOnFakeFlag} kept={stillRecoverableBeforeDurable} cDur={clearedAfterDurable} gone={goneAfterDurable}");
+
+                // C3.4: 403 / 404 / 422 responses retain submission with status="needs_attention" and do NOT retry infinitely
+                int c3FourXxPosts = 0;
+                using var c3FourXxHandler = new TestHttpHandler(req =>
+                {
+                    var p = req.RequestUri?.AbsolutePath ?? "";
+                    if (p == "/health")
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                    Interlocked.Increment(ref c3FourXxPosts);
+                    var code = p.Contains("403") ? HttpStatusCode.Forbidden
+                             : p.Contains("404") ? HttpStatusCode.NotFound
+                             : (HttpStatusCode)422;
+                    return new HttpResponseMessage(code)
+                    { Content = new StringContent("{\"detail\":\"permanent 4xx\"}", Encoding.UTF8, "application/json") };
+                });
+                using var c3FourXxClient = new ApiClient(c3FourXxHandler);
+                var r403 = await c3FourXxClient.PostJsonAsync(mockBase, "/api/sessions/att_403/sync-result", new { score1000 = 700 },
+                    "tok_4xx", "idem-403", queueOnFailure: true, userId: "user_4xx", attemptId: "att_403", score1000: 700);
+                var r404 = await c3FourXxClient.PostJsonAsync(mockBase, "/api/sessions/att_404/sync-result", new { score1000 = 710 },
+                    "tok_4xx", "idem-404", queueOnFailure: true, userId: "user_4xx", attemptId: "att_404", score1000: 710);
+                var r422 = await c3FourXxClient.PostJsonAsync(mockBase, "/api/sessions/att_422/sync-result", new { score1000 = 720 },
+                    "tok_4xx", "idem-422", queueOnFailure: true, userId: "user_4xx", attemptId: "att_422", score1000: 720);
+
+                int postsBeforeAutoFlush = c3FourXxPosts;
+                for (int k = 0; k < 5; k++)
+                    await c3FourXxClient.FlushPendingPostsDetailedAsync("tok_4xx", "user_4xx", forceNow: false);
+                int autoRetryPosts = c3FourXxPosts - postsBeforeAutoFlush;
+                var items4xx = ApiClient.GetPendingItems("user_4xx");
+
+                Assert("C3.4 403/404/422 keep items durably with status='needs_attention' and 0 background infinite retries",
+                    r403.QueuedOffline && r404.QueuedOffline && r422.QueuedOffline
+                    && items4xx.Count == 3
+                    && items4xx.All(x => x.Status == "needs_attention")
+                    && autoRetryPosts == 0,
+                    $"q=({r403.QueuedOffline},{r404.QueuedOffline},{r422.QueuedOffline}) count={items4xx.Count} statuses={string.Join(",", items4xx.Select(x => x.Status))} autoRetries={autoRetryPosts}");
             }
             finally
             {

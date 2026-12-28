@@ -148,6 +148,9 @@ public sealed class CertiLabWebHomeForm : Form
                 case "syncNow":
                     _ = SyncPendingQueueAsync(forceNow: true);
                     break;
+                case "claimUnclaimed":
+                    _ = ClaimUnclaimedSyncQueueAsync();
+                    break;
                 case "recoverCrash":
                     var rec = _snapshotMgr.TryFindLatestValid(_auth.UserId);
                     if (rec.HasValue)
@@ -234,6 +237,51 @@ public sealed class CertiLabWebHomeForm : Form
         _web.CoreWebView2.ExecuteScriptAsync($"window.certilabReceive && window.certilabReceive({json});");
     }
 
+    private async Task ClaimUnclaimedSyncQueueAsync()
+    {
+        if (_isSyncing || !_auth.IsSignedIn || string.IsNullOrWhiteSpace(_auth.UserId))
+        {
+            if (!_auth.IsSignedIn)
+            {
+                _syncBannerMsg = "Vui lòng đăng nhập lại để xác minh chủ tài khoản và gửi bài lên LMS.";
+                PushState();
+            }
+            return;
+        }
+        _isSyncing = true;
+        _syncBannerMsg = "Đang xác minh chủ tài khoản và đồng bộ bài nộp...";
+        PushState();
+        try
+        {
+            var res = await ApiClient.Shared.ClaimUnclaimedSyncResultsAsync(_auth.Token, _auth.UserId);
+            if (res.Sent > 0)
+                _syncBannerMsg = $"✓ Đã xác minh và đồng bộ thành công {res.Sent} bài lên LMS.";
+            else if (res.Failed > 0)
+                _syncBannerMsg = $"ℹ {res.LastError ?? "Không có bài nào thuộc tài khoản hiện tại."}";
+            else
+                _syncBannerMsg = "";
+        }
+        catch (Exception ex)
+        {
+            _syncBannerMsg = $"⚠ Lỗi xác minh đồng bộ: {ex.Message}";
+        }
+        finally
+        {
+            _isSyncing = false;
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(PushState);
+        }
+    }
+
+    internal static (int Count, string Message) GetHomeUnclaimedSyncBanner(SavedAuthSession auth)
+    {
+        if (auth == null || !auth.IsSignedIn || string.IsNullOrWhiteSpace(auth.UserId))
+            return (0, "");
+        int count = ApiClient.GetUnclaimedSyncResultCount(auth.UserId);
+        if (count <= 0)
+            return (0, "");
+        return (count, $"Có {count} bài nộp trước khi đăng nhập lại đang chờ xác minh chủ tài khoản để gửi lên LMS.");
+    }
+
     private void PushState()
     {
         bool hasSaved = TryLoadSavedSession(out var savedPath, out var savedApp, out var savedMode);
@@ -242,11 +290,13 @@ public sealed class CertiLabWebHomeForm : Form
             id = p.Id,
             examTitle = string.IsNullOrWhiteSpace(p.ExamTitle) ? p.AttemptId : p.ExamTitle,
             score1000 = p.Score1000,
-            status = _isSyncing ? "syncing" : p.Status,
+            status = _isSyncing && p.Status != "needs_attention" ? "syncing" : p.Status,
             retryCount = p.RetryCount,
             lastError = p.LastError,
             queuedAtUtc = p.QueuedAtUtc
         }).ToList();
+
+        var unclaimed = GetHomeUnclaimedSyncBanner(_auth);
 
         var rec = _snapshotMgr.TryFindLatestValid(_auth.UserId);
         object? recoveryInfo = rec.HasValue
@@ -271,6 +321,8 @@ public sealed class CertiLabWebHomeForm : Form
             savedSessionLabel = hasSaved ? $"{Path.GetFileNameWithoutExtension(savedPath)} · {savedApp.ToUpperInvariant()} · {savedMode}" : "",
             isSyncing = _isSyncing,
             syncBannerMsg = _syncBannerMsg,
+            unclaimedSyncCount = unclaimed.Count,
+            unclaimedSyncMsg = unclaimed.Message,
             pendingSync = pending,
             recovery = recoveryInfo,
             exams = LoadCatalog(),
@@ -281,6 +333,7 @@ public sealed class CertiLabWebHomeForm : Form
 
     private void OpenLoginDialog()
     {
+        var prevToken = _auth.Token;
         using var dlg = new LoginMyItemsDialog(_auth);
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedPackage != null)
         {
@@ -294,6 +347,11 @@ public sealed class CertiLabWebHomeForm : Form
         }
         _auth = SecureAuthStore.Load();
         PushState();
+        if (_auth.IsSignedIn && !string.Equals(prevToken, _auth.Token, StringComparison.Ordinal)
+            && ApiClient.GetPendingItems(_auth.UserId).Count > 0)
+        {
+            _ = SyncPendingQueueAsync(forceNow: true);
+        }
     }
 
     private void ImportExamFile()

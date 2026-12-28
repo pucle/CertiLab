@@ -107,6 +107,44 @@ public static class SecureAuthStore
         return "https://excelpractice.onrender.com";
     }
 
+    public static string TryExtractUserIdFromJwt(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return "";
+        try
+        {
+            var parts = token.Trim().Split('.');
+            if (parts.Length < 2) return "";
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            int mod = payload.Length % 4;
+            if (mod == 2) payload += "==";
+            else if (mod == 3) payload += "=";
+            else if (mod == 1) return "";
+
+            var bytes = Convert.FromBase64String(payload);
+            using var doc = JsonDocument.Parse(bytes);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return "";
+
+            foreach (var key in new[] { "id", "sub", "userId", "user_id" })
+            {
+                if (root.TryGetProperty(key, out var prop))
+                {
+                    if (prop.ValueKind == JsonValueKind.String)
+                    {
+                        var val = prop.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(val)) return val;
+                    }
+                    else if (prop.ValueKind == JsonValueKind.Number)
+                    {
+                        return prop.GetRawText();
+                    }
+                }
+            }
+        }
+        catch { }
+        return "";
+    }
+
     public static SavedAuthSession Load()
     {
         try
@@ -120,6 +158,15 @@ public static class SecureAuthStore
                 {
                     if (string.IsNullOrWhiteSpace(session.ServerUrl))
                         session.ServerUrl = ResolveDefaultServerUrl();
+                    if (string.IsNullOrWhiteSpace(session.UserId) && !string.IsNullOrWhiteSpace(session.Token))
+                    {
+                        var extracted = TryExtractUserIdFromJwt(session.Token);
+                        if (!string.IsNullOrWhiteSpace(extracted))
+                        {
+                            session.UserId = extracted;
+                            try { Save(session); } catch { }
+                        }
+                    }
                     return session;
                 }
             }
@@ -181,11 +228,15 @@ public static class SecureAuthStore
         using var doc = JsonDocument.Parse(raw);
         var root = doc.RootElement;
         var u = root.GetProperty("user");
+        var tok = root.GetProperty("token").GetString() ?? "";
+        var uid = u.TryGetProperty("id", out var idp) ? idp.GetString() ?? "" : "";
+        if (string.IsNullOrWhiteSpace(uid))
+            uid = TryExtractUserIdFromJwt(tok);
         var session = new SavedAuthSession
         {
             ServerUrl = baseUrl,
-            Token = root.GetProperty("token").GetString() ?? "",
-            UserId = u.TryGetProperty("id", out var idp) ? idp.GetString() ?? "" : "",
+            Token = tok,
+            UserId = uid,
             DisplayName = u.TryGetProperty("displayName", out var dnp) ? dnp.GetString() ?? usernameOrCode : usernameOrCode,
             Role = u.TryGetProperty("role", out var rp) ? rp.GetString() ?? "student" : "student",
             StudentCode = u.TryGetProperty("studentCode", out var scp) ? scp.GetString() ?? "" : "",
@@ -227,18 +278,60 @@ public static class SecureAuthStore
         string examTitle = "",
         int score1000 = 0)
     {
-        if (!session.IsSignedIn || string.IsNullOrWhiteSpace(session.UserId) || string.IsNullOrWhiteSpace(attemptId))
-            return new ExamEngine.ApiResponse(false, 0, "", "Chưa đăng nhập hợp lệ hoặc thiếu mã lượt làm.");
+        if (string.IsNullOrWhiteSpace(attemptId))
+            return new ExamEngine.ApiResponse(false, 0, "", "Thiếu mã lượt làm bài (attemptId).");
+
+        var baseUrl = ExamEngine.ApiClient.NormalizeBase(
+            string.IsNullOrWhiteSpace(session?.ServerUrl) ? ResolveDefaultServerUrl() : session.ServerUrl);
         var path = $"/api/sessions/{Uri.EscapeDataString(attemptId)}/sync-result";
-        var idemKey = $"sync:{session.UserId}:{attemptId}";
+
+        var resolvedUserId = session?.UserId ?? "";
+        if (string.IsNullOrWhiteSpace(resolvedUserId) && !string.IsNullOrWhiteSpace(session?.Token))
+        {
+            resolvedUserId = TryExtractUserIdFromJwt(session.Token);
+            if (!string.IsNullOrWhiteSpace(resolvedUserId) && session != null)
+            {
+                session.UserId = resolvedUserId;
+                try { Save(session); } catch { }
+            }
+        }
+
+        // If UserId or auth session is unrecoverable, NEVER drop student submission:
+        // durably queue as unclaimed sync-result so after re-login Trang chủ surfaces it and verifies exact ownership with server!
+        if (session == null || !session.IsSignedIn || string.IsNullOrWhiteSpace(resolvedUserId))
+        {
+            var reloginIdemKey = $"sync:relogin:{attemptId}";
+            var jsonBody = JsonSerializer.Serialize(payload);
+            const string reloginMsg = "Cần đăng nhập lại để xác minh chủ tài khoản và đồng bộ điểm lên LMS.";
+            ExamEngine.ApiClient.EnqueuePendingPost(
+                baseUrl,
+                path,
+                jsonBody,
+                reloginIdemKey,
+                userId: "",
+                attemptId: attemptId,
+                examTitle: examTitle,
+                score1000: score1000,
+                lastError: reloginMsg,
+                initialStatus: "needs_relogin");
+            return new ExamEngine.ApiResponse(
+                false,
+                401,
+                "",
+                reloginMsg,
+                reloginIdemKey,
+                QueuedOffline: ExamEngine.ApiClient.IsDurablyQueued(reloginIdemKey));
+        }
+
+        var idemKey = $"sync:{resolvedUserId}:{attemptId}";
         return await ExamEngine.ApiClient.Shared.PostJsonAsync(
-            session.ServerUrl,
+            baseUrl,
             path,
             payload,
             bearerToken: session.Token,
             idempotencyKey: idemKey,
             queueOnFailure: true,
-            userId: session.UserId,
+            userId: resolvedUserId,
             attemptId: attemptId,
             examTitle: examTitle,
             score1000: score1000).ConfigureAwait(false);

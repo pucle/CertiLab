@@ -1626,6 +1626,16 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         }
     }
 
+    internal static bool ClearRecoveryIfSafe(AutoSnapshotManager mgr, string recoveryKey, string? activeAttemptId, ApiResponse? syncResp)
+    {
+        bool canClear = string.IsNullOrWhiteSpace(activeAttemptId)
+            || (syncResp != null && (syncResp.Ok || ApiClient.IsDurablyQueued(syncResp.IdempotencyKey)));
+        if (!canClear)
+            return false;
+        mgr.ClearSession(recoveryKey);
+        return true;
+    }
+
     private string CurrentRecoveryKey() =>
         !string.IsNullOrWhiteSpace(_activeAttemptId) ? _activeAttemptId : (_exam?.Id ?? "session");
 
@@ -1790,11 +1800,12 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
         string syncNote = "Đã lưu kết quả trên máy (chế độ cục bộ).";
         string webReportUrl = "";
-        if (!string.IsNullOrWhiteSpace(_activeAttemptId) && _auth.IsSignedIn)
+        ApiResponse? syncResp = null;
+        if (!string.IsNullOrWhiteSpace(_activeAttemptId))
         {
             try
             {
-                var syncResp = await SecureAuthStore.SyncResultDetailedAsync(
+                syncResp = await SecureAuthStore.SyncResultDetailedAsync(
                     _auth,
                     _activeAttemptId,
                     new
@@ -1816,23 +1827,30 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 }
                 else if (syncResp.QueuedOffline)
                 {
-                    syncNote = "⏳ Chờ gửi — đã lưu an toàn vào hàng đợi trên máy, sẽ tự đồng bộ khi có mạng.";
+                    syncNote = syncResp.StatusCode == 401
+                        ? "🔑 Cần đăng nhập lại — bài đã lưu an toàn trong hàng đợi, sẽ xác minh chủ tài khoản trên Trang chủ."
+                        : (syncResp.StatusCode >= 400 && syncResp.StatusCode < 500 && syncResp.StatusCode != 408 && syncResp.StatusCode != 429)
+                            ? $"⚠ Cần xử lý ({syncResp.Error ?? $"HTTP {syncResp.StatusCode}"}) — bài đã được giữ trong hàng đợi."
+                            : "⏳ Chờ gửi — đã lưu an toàn vào hàng đợi trên máy, sẽ tự đồng bộ khi có mạng.";
                 }
                 else
                 {
-                    syncNote = $"⚠ Lỗi đồng bộ ({syncResp.Error ?? "không rõ"}) — mở Trang chủ để bấm Đồng bộ ngay.";
+                    syncNote = $"⚠ Lỗi đồng bộ ({syncResp.Error ?? "không rõ"}) — bản khôi phục vẫn được giữ an toàn.";
                 }
             }
             catch (Exception ex)
             {
-                syncNote = $"⚠ Lỗi đồng bộ ({ex.Message}) — bài đã được lưu cục bộ.";
+                syncNote = $"⚠ Lỗi đồng bộ ({ex.Message}) — bản khôi phục vẫn được giữ an toàn.";
             }
         }
 
         // Persist local history.jsonl into unified AppBrand.DataDir so CertiLabWebHomeForm always sees it
         var histPath = Path.Combine(AppBrand.DataDir, "history.jsonl");
         ExamGradingWorkflow.AppendLocalHistory(histPath, _appKind, _exam, _mode, eval.Score1000, eval.Passed, _elapsedSec);
-        _snapshotMgr.ClearSession(CurrentRecoveryKey());
+        if (ClearRecoveryIfSafe(_snapshotMgr, CurrentRecoveryKey(), _activeAttemptId, syncResp))
+        {
+            ExamSessionController.ClearSavedSession(_sessionPath);
+        }
 
         // Assignment mode: export submission .zip (snapshot + result.json)
         if (_mode == "assignment")

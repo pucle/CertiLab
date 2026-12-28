@@ -33,11 +33,12 @@ public sealed class PendingSyncItem
     public string Path { get; set; } = "";
     public string Body { get; set; } = "{}";
     public string IdempotencyKey { get; set; } = "";
-    public string Status { get; set; } = "pending"; // pending | syncing | failed
+    public string Status { get; set; } = "pending"; // pending | syncing | failed | needs_attention | needs_relogin
     public int RetryCount { get; set; }
     public DateTimeOffset NextRetryUtc { get; set; } = DateTimeOffset.UtcNow;
     public string LastError { get; set; } = "";
     public string QueuedAtUtc { get; set; } = DateTimeOffset.UtcNow.ToString("O");
+    public string[] RejectedUserIds { get; set; } = Array.Empty<string>();
 }
 
 public sealed record SyncFlushResult(int Sent, int Remaining, int Failed, string? LastError = null);
@@ -306,13 +307,29 @@ public sealed class ApiClient : IDisposable
         var idemKey = string.IsNullOrWhiteSpace(idempotencyKey) ? Guid.NewGuid().ToString("N") : idempotencyKey!;
         var jsonBody = JsonSerializer.Serialize(payload);
 
-        if (!await EnsureBackendAwakeAsync(key, progress, ct).ConfigureAwait(false))
+        bool awake;
+        try
+        {
+            awake = await EnsureBackendAwakeAsync(key, progress, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
         {
             if (queueOnFailure)
             {
-                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, "Máy chủ chưa phản hồi / đang offline");
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, ex.Message, "pending");
                 NotifyQueueChanged();
-                return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: true);
+                return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: IsDurablyQueued(idemKey));
+            }
+            return new ApiResponse(false, 0, "", ex.Message, idemKey);
+        }
+
+        if (!awake)
+        {
+            if (queueOnFailure)
+            {
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, "Máy chủ chưa phản hồi / đang offline", "pending");
+                NotifyQueueChanged();
+                return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: IsDurablyQueued(idemKey));
             }
             return new ApiResponse(false, 0, "", "Máy chủ chưa sẵn sàng.", idemKey);
         }
@@ -333,14 +350,29 @@ public sealed class ApiClient : IDisposable
             using var resp = await _http.SendAsync(req, reqCts.Token).ConfigureAwait(false);
             var body = await resp.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
             MarkSuccessfulActivity(key);
-            if (!resp.IsSuccessStatusCode && queueOnFailure && ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 401 || (int)resp.StatusCode == 429))
+            if (!resp.IsSuccessStatusCode && queueOnFailure)
             {
-                var errMsg = (int)resp.StatusCode == 401
-                    ? "Phiên đăng nhập đã hết hạn — đăng nhập lại để đồng bộ."
-                    : $"Lỗi máy chủ tạm thời (HTTP {(int)resp.StatusCode})";
-                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, errMsg);
+                int code = (int)resp.StatusCode;
+                string initialStatus;
+                string errMsg;
+                if (code == 401)
+                {
+                    initialStatus = "needs_relogin";
+                    errMsg = "Phiên đăng nhập đã hết hạn — đăng nhập lại để đồng bộ.";
+                }
+                else if (code == 408 || code == 429 || code >= 500)
+                {
+                    initialStatus = "pending";
+                    errMsg = $"Lỗi máy chủ tạm thời (HTTP {code})";
+                }
+                else
+                {
+                    initialStatus = "needs_attention";
+                    errMsg = $"Cần xử lý (HTTP {code}) — bài làm được giữ an toàn trong hàng đợi.";
+                }
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, errMsg, initialStatus);
                 NotifyQueueChanged();
-                return new ApiResponse(false, (int)resp.StatusCode, body, errMsg, idemKey, QueuedOffline: true);
+                return new ApiResponse(false, code, body, errMsg, idemKey, QueuedOffline: IsDurablyQueued(idemKey));
             }
             return new ApiResponse(resp.IsSuccessStatusCode, (int)resp.StatusCode, body,
                 resp.IsSuccessStatusCode ? null : $"HTTP {(int)resp.StatusCode}", idemKey);
@@ -349,9 +381,9 @@ public sealed class ApiClient : IDisposable
         {
             if (queueOnFailure)
             {
-                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, ex.Message);
+                EnqueuePendingPost(key, pathAndQuery, jsonBody, idemKey, userId, attemptId, examTitle, score1000, ex.Message, "pending");
                 NotifyQueueChanged();
-                return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: true);
+                return new ApiResponse(false, 0, "", "Đã lưu bài cục bộ, sẽ tự đồng bộ khi có mạng.", idemKey, QueuedOffline: IsDurablyQueued(idemKey));
             }
             return new ApiResponse(false, 0, "", ex.Message, idemKey);
         }
@@ -416,7 +448,8 @@ public sealed class ApiClient : IDisposable
             retryCount = it.RetryCount,
             nextRetryUtc = it.NextRetryUtc.ToString("O"),
             lastError = it.LastError,
-            queuedAtUtc = it.QueuedAtUtc
+            queuedAtUtc = it.QueuedAtUtc,
+            rejectedUserIds = it.RejectedUserIds ?? Array.Empty<string>()
         });
         var bytes = new UTF8Encoding(false).GetBytes(json);
         using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -446,6 +479,9 @@ public sealed class ApiClient : IDisposable
             NextRetryUtc = r.TryGetProperty("nextRetryUtc", out var nr) && DateTimeOffset.TryParse(nr.GetString(), out var nrv) ? nrv : DateTimeOffset.UtcNow,
             LastError = r.TryGetProperty("lastError", out var le) ? (le.GetString() ?? "") : "",
             QueuedAtUtc = r.TryGetProperty("queuedAtUtc", out var qa) ? (qa.GetString() ?? DateTimeOffset.UtcNow.ToString("O")) : DateTimeOffset.UtcNow.ToString("O"),
+            RejectedUserIds = r.TryGetProperty("rejectedUserIds", out var rj) && rj.ValueKind == JsonValueKind.Array
+                ? rj.EnumerateArray().Select(e => e.GetString() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToArray()
+                : Array.Empty<string>(),
         };
     }
 
@@ -572,7 +608,8 @@ public sealed class ApiClient : IDisposable
                 retryCount = it.RetryCount,
                 nextRetryUtc = it.NextRetryUtc.ToString("O"),
                 lastError = it.LastError,
-                queuedAtUtc = it.QueuedAtUtc
+                queuedAtUtc = it.QueuedAtUtc,
+                rejectedUserIds = it.RejectedUserIds ?? Array.Empty<string>()
             }));
         }
         var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
@@ -604,23 +641,52 @@ public sealed class ApiClient : IDisposable
         return middle.Length > 0 && !middle.Contains('/');
     }
 
-    public static int GetUnclaimedSyncResultCount()
+    public static bool IsDurablyQueued(string? idempotencyKey)
+    {
+        if (string.IsNullOrWhiteSpace(idempotencyKey)) return false;
+        try
+        {
+            var res = TryWithQueueRwLock(
+                () => ReadQueueInternal().Any(x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal)),
+                fallback: false,
+                maxWaitMs: 600);
+            if (res.Acquired && res.Value)
+                return true;
+            return ReadSpoolSnapshotSafe().Any(x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
+        }
+        catch { return false; }
+    }
+
+    private static bool IsUnclaimedCandidateForUser(PendingSyncItem x, string? forUserId)
+    {
+        if (!string.IsNullOrWhiteSpace(x.UserId) || !IsSyncResultPath(x.Path))
+            return false;
+        if (!string.IsNullOrWhiteSpace(forUserId)
+            && x.RejectedUserIds != null
+            && x.RejectedUserIds.Any(r => string.Equals(r, forUserId, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    public static int GetUnclaimedSyncResultCount(string? forUserId = null)
     {
         try
         {
             var res = TryWithQueueRwLock(
-                () => ReadQueueInternal().Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path)),
+                () => ReadQueueInternal().Count(x => IsUnclaimedCandidateForUser(x, forUserId)),
                 fallback: -1,
                 maxWaitMs: 500);
             if (res.Acquired) return res.Value;
-            return ReadSpoolSnapshotSafe().Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path));
+            return ReadSpoolSnapshotSafe().Count(x => IsUnclaimedCandidateForUser(x, forUserId));
         }
         catch { return 0; }
     }
 
     public static List<PendingSyncItem> GetPendingItems(string? currentUserId = null)
     {
-        // Blocker #4: Ownerless items (UserId == "") NEVER auto-display for any account or guest
+        // Blocker #4: Ownerless items (UserId == "") NEVER auto-display in user's private pendingSync list
         if (string.IsNullOrWhiteSpace(currentUserId))
             return new List<PendingSyncItem>();
         try
@@ -652,8 +718,10 @@ public sealed class ApiClient : IDisposable
         string? attemptId = null,
         string? examTitle = null,
         int score1000 = 0,
-        string? lastError = null)
+        string? lastError = null,
+        string initialStatus = "pending")
     {
+        var normStatus = string.IsNullOrWhiteSpace(initialStatus) ? "pending" : initialStatus;
         var newItem = new PendingSyncItem
         {
             UserId = userId ?? "",
@@ -664,7 +732,7 @@ public sealed class ApiClient : IDisposable
             Path = pathAndQuery,
             Body = jsonBody,
             IdempotencyKey = idempotencyKey,
-            Status = "pending",
+            Status = normStatus,
             RetryCount = 0,
             NextRetryUtc = DateTimeOffset.UtcNow,
             LastError = lastError ?? "",
@@ -758,7 +826,8 @@ public sealed class ApiClient : IDisposable
                 if (!belongsToCurrentUser)
                     continue;
 
-                if (!forceNow && item.NextRetryUtc > now)
+                // Commit 3: Do NOT infinitely auto-retry permanent 4xx ("needs_attention") or expired auth ("needs_relogin")
+                if (!forceNow && (item.Status is "needs_attention" or "needs_relogin" || item.NextRetryUtc > now))
                     continue;
 
                 try
@@ -774,10 +843,17 @@ public sealed class ApiClient : IDisposable
                     }
                     failed++;
                     int nextRetry = item.RetryCount + 1;
-                    string nextStatus = resp.StatusCode == 401 ? "failed" : "pending";
-                    string errText = resp.StatusCode == 401
+                    int code = resp.StatusCode;
+                    string nextStatus = code == 401
+                        ? "needs_relogin"
+                        : (code > 0 && code < 500 && code != 408 && code != 429)
+                            ? "needs_attention"
+                            : "pending";
+                    string errText = code == 401
                         ? "Phiên đăng nhập hết hạn — vui lòng đăng nhập lại."
-                        : (resp.Error ?? $"HTTP {resp.StatusCode}");
+                        : nextStatus == "needs_attention"
+                            ? $"Cần xử lý (HTTP {code}) — bài làm được giữ an toàn trong hàng đợi."
+                            : (resp.Error ?? $"HTTP {code}");
                     failedUpdates[item.IdempotencyKey] = (nextRetry, nextStatus, errText, DateTimeOffset.UtcNow + ComputeBackoff(nextRetry));
                     lastErr = errText;
                 }
@@ -785,7 +861,7 @@ public sealed class ApiClient : IDisposable
                 {
                     failed++;
                     int nextRetry = item.RetryCount + 1;
-                    failedUpdates[item.IdempotencyKey] = (nextRetry, "failed", ex.Message, DateTimeOffset.UtcNow + ComputeBackoff(nextRetry));
+                    failedUpdates[item.IdempotencyKey] = (nextRetry, "pending", ex.Message, DateTimeOffset.UtcNow + ComputeBackoff(nextRetry));
                     lastErr = ex.Message;
                 }
             }
@@ -828,8 +904,9 @@ public sealed class ApiClient : IDisposable
     }
 
     /// <summary>
-    /// Option A (Blocker #4): Explicitly checks and claims ownerless legacy queue items ONLY for /api/sessions/{id}/sync-result.
-    /// Server verifies exact attempt ownership (returns 403 if owned by another user or ownerless on server); rejected items remain isolated on disk.
+    /// Option A (Blocker #4 / Commit 3): Explicitly checks and claims ownerless / relogin queue items ONLY for /api/sessions/{id}/sync-result.
+    /// Server verifies exact attempt ownership (returns 403 if owned by another user or ownerless on server); rejected items record claimingUserId
+    /// in RejectedUserIds so that non-owner isn't nagged again, while keeping UserId == "" untouched so the true owner still sees & claims it on login!
     /// </summary>
     public async Task<SyncFlushResult> ClaimUnclaimedSyncResultsAsync(
         string? bearerToken,
@@ -853,13 +930,15 @@ public sealed class ApiClient : IDisposable
                 return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0, "Tệp hàng đợi đang bận ở tiến trình khác — hãy thử lại sau vài giây.");
             List<PendingSyncItem> snapshot = snapLock.Value;
             var candidates = snapshot
-                .Where(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path))
+                .Where(x => IsUnclaimedCandidateForUser(x, claimingUserId))
                 .ToList();
             if (candidates.Count == 0)
-                return new SyncFlushResult(0, 0, 0);
+                return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0);
 
             var claimedKeys = new HashSet<string>(StringComparer.Ordinal);
             var claimedIds = new HashSet<string>(StringComparer.Ordinal);
+            var rejected403Keys = new HashSet<string>(StringComparer.Ordinal);
+            var rejected403Ids = new HashSet<string>(StringComparer.Ordinal);
             int sent = 0, rejected = 0;
             string? lastErr = null;
 
@@ -878,9 +957,16 @@ public sealed class ApiClient : IDisposable
                     else
                     {
                         rejected++;
-                        lastErr = resp.StatusCode == 403
-                            ? "Phiên thuộc tài khoản khác — giữ cách ly an toàn."
-                            : (resp.Error ?? $"HTTP {resp.StatusCode}");
+                        if (resp.StatusCode == 403)
+                        {
+                            if (!string.IsNullOrEmpty(item.IdempotencyKey)) rejected403Keys.Add(item.IdempotencyKey);
+                            if (!string.IsNullOrEmpty(item.Id)) rejected403Ids.Add(item.Id);
+                            lastErr = "Phiên thuộc tài khoản khác — giữ cách ly an toàn.";
+                        }
+                        else
+                        {
+                            lastErr = resp.Error ?? $"HTTP {resp.StatusCode}";
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -896,11 +982,22 @@ public sealed class ApiClient : IDisposable
                 var merged = new List<PendingSyncItem>(fresh.Count);
                 foreach (var cur in fresh)
                 {
-                    if (string.IsNullOrWhiteSpace(cur.UserId) && IsSyncResultPath(cur.Path)
-                        && ((!string.IsNullOrEmpty(cur.IdempotencyKey) && claimedKeys.Contains(cur.IdempotencyKey))
-                            || (!string.IsNullOrEmpty(cur.Id) && claimedIds.Contains(cur.Id))))
+                    if (string.IsNullOrWhiteSpace(cur.UserId) && IsSyncResultPath(cur.Path))
                     {
-                        continue; // Verified owner by server -> remove claimed item
+                        if ((!string.IsNullOrEmpty(cur.IdempotencyKey) && claimedKeys.Contains(cur.IdempotencyKey))
+                            || (!string.IsNullOrEmpty(cur.Id) && claimedIds.Contains(cur.Id)))
+                        {
+                            continue; // Verified owner by server -> remove claimed item
+                        }
+                        if ((!string.IsNullOrEmpty(cur.IdempotencyKey) && rejected403Keys.Contains(cur.IdempotencyKey))
+                            || (!string.IsNullOrEmpty(cur.Id) && rejected403Ids.Contains(cur.Id)))
+                        {
+                            var existing = cur.RejectedUserIds ?? Array.Empty<string>();
+                            if (!existing.Any(r => string.Equals(r, claimingUserId, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                cur.RejectedUserIds = existing.Concat(new[] { claimingUserId! }).ToArray();
+                            }
+                        }
                     }
                     merged.Add(cur); // Keep 403 / non-sync-result / newly added items untouched with UserId == ""
                 }
