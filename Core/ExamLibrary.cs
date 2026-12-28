@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -30,6 +32,8 @@ public static class ExamLibrary
     public const string DefaultServerUrl = "http://localhost:8000";
 
     public const string MigrationMarkerFileName = ".migration-v2.done";
+    public const string MigrationJournalFileName = ".migration-v2.journal.json";
+    public const string MigrationLockFileName = ".migration-v2.lock";
     private static readonly object MigrationSync = new();
     static bool _migratedLegacyDataDir;
 
@@ -78,6 +82,145 @@ public static class ExamLibrary
         "Recovery",
     };
 
+    private enum CandidateStatus { Missing, Locked, CorruptOrEmpty, Valid }
+
+    private static FileStream? TryAcquireMigrationLock(string targetDir, int maxWaitMs = 4000)
+    {
+        Directory.CreateDirectory(targetDir);
+        var lockPath = Path.Combine(targetDir, MigrationLockFileName);
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (maxWaitMs <= 0 || sw.ElapsedMilliseconds >= maxWaitMs)
+                    return null;
+                Thread.Sleep(15);
+            }
+        }
+    }
+
+    private static void WriteTextAtomicPid(string dstPath, string content)
+    {
+        var dir = Path.GetDirectoryName(dstPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var tmp = $"{dstPath}.{Environment.ProcessId}.tmp";
+        var bytes = new UTF8Encoding(false).GetBytes(content);
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush(flushToDisk: true);
+        }
+        File.Move(tmp, dstPath, overwrite: true);
+    }
+
+    private static HashSet<string> LoadJournalUnderLock(string targetDir)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var journalPath = Path.Combine(targetDir, MigrationJournalFileName);
+        if (File.Exists(journalPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(journalPath, Encoding.UTF8));
+                if (doc.RootElement.TryGetProperty("handled", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var s = el.GetString();
+                        if (!string.IsNullOrWhiteSpace(s)) set.Add(s);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Drain any lock-free sidecar tombstones recorded while .migration-v2.lock was held by another process
+        try
+        {
+            var sidecars = Directory.GetFiles(targetDir, ".migration-v2.handled.*.json");
+            if (sidecars.Length > 0)
+            {
+                foreach (var sc in sidecars)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(sc, Encoding.UTF8));
+                        if (doc.RootElement.TryGetProperty("handled", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var el in arr.EnumerateArray())
+                            {
+                                var s = el.GetString();
+                                if (!string.IsNullOrWhiteSpace(s)) set.Add(s);
+                            }
+                        }
+                        File.Delete(sc);
+                    }
+                    catch { }
+                }
+                SaveJournalUnderLock(targetDir, set);
+            }
+        }
+        catch { }
+
+        return set;
+    }
+
+    private static void SaveJournalUnderLock(string targetDir, HashSet<string> set)
+    {
+        var journalPath = Path.Combine(targetDir, MigrationJournalFileName);
+        var payload = JsonSerializer.Serialize(new
+        {
+            version = 2,
+            updatedAtUtc = DateTime.UtcNow.ToString("O"),
+            handled = set.OrderBy(x => x, StringComparer.Ordinal).ToArray()
+        });
+        WriteTextAtomicPid(journalPath, payload);
+    }
+
+    /// <summary>
+    /// Ghi nhận các hạng mục đã được người dùng xử lý chủ động (ví dụ Logout hoặc xóa phiên saved-session.json),
+    /// kể cả khi tệp cũ đang bị khóa chưa chuyển xong, để lần chuyển tiếp theo không bao giờ khôi phục lại chúng.
+    /// </summary>
+    public static void MarkMigrationItemsHandled(params string[] itemKeys)
+    {
+        if (itemKeys == null || itemKeys.Length == 0) return;
+        try
+        {
+            var target = Path.Combine(ResolveLocalAppDataRoot(), "CertiLab");
+            Directory.CreateDirectory(target);
+            if (File.Exists(Path.Combine(target, MigrationMarkerFileName)))
+                return;
+
+            lock (MigrationSync)
+            {
+                using var xproc = TryAcquireMigrationLock(target, maxWaitMs: 1500);
+                if (xproc != null)
+                {
+                    if (File.Exists(Path.Combine(target, MigrationMarkerFileName)))
+                        return;
+                    var journal = LoadJournalUnderLock(target);
+                    bool added = false;
+                    foreach (var k in itemKeys)
+                        if (!string.IsNullOrWhiteSpace(k) && journal.Add(k))
+                            added = true;
+                    if (added)
+                        SaveJournalUnderLock(target, journal);
+                }
+                else
+                {
+                    var sidecar = Path.Combine(target, $".migration-v2.handled.{Environment.ProcessId}_{Guid.NewGuid():N}.json");
+                    WriteTextAtomicPid(sidecar, JsonSerializer.Serialize(new { handled = itemKeys }));
+                }
+            }
+        }
+        catch { }
+    }
+
     public static string DataDir
     {
         get
@@ -90,11 +233,10 @@ public static class ExamLibrary
     }
 
     /// <summary>
-    /// Chuyển dữ liệu người dùng từ %LOCALAPPDATA%\MosPractice và \ExcelPractice sang \CertiLab ĐÚNG MỘT LẦN.
-    /// - Gộp history.jsonl và pending-sync.jsonl khử trùng lặp, bỏ qua dòng JSON hỏng mà không làm mất dòng hợp lệ.
-    /// - Không ghi đè file mới hơn ở CertiLab bằng file cũ hơn; từ chối file JSON hỏng ở thư mục cũ.
-    /// - Không xóa file gốc ở MosPractice/ExcelPractice.
-    /// - Ghi file đánh dấu .migration-v2.done sau khi hoàn tất để dữ liệu đã gửi/đã xóa/đã đăng xuất không bao giờ sống lại.
+    /// Chuyển dữ liệu người dùng từ %LOCALAPPDATA%\MosPractice và \ExcelPractice sang \CertiLab:
+    /// - Khóa liên tiến trình (.migration-v2.lock) + mọi tệp tạm gắn PID.
+    /// - Sổ tiến độ từng mục (.migration-v2.journal.json): tệp bị khóa sẽ chờ lượt sau, CHỈ ghi .migration-v2.done khi TẤT CẢ thành công.
+    /// - Các mục đã chuyển xong hoặc đã bị người dùng xóa / đăng xuất tuyệt đối không bao giờ sống lại.
     /// </summary>
     public static void EnsureDataMigrated()
     {
@@ -113,29 +255,75 @@ public static class ExamLibrary
                     return;
                 }
 
+                using var xprocLock = TryAcquireMigrationLock(target, maxWaitMs: 4000);
+                if (xprocLock == null)
+                    return;
+
+                if (File.Exists(markerPath))
+                {
+                    _migratedLegacyDataDir = true;
+                    return;
+                }
+
+                var journal = LoadJournalUnderLock(target);
+                bool allSucceeded = true;
+                bool journalChanged = false;
+                bool loggedOutFlag = journal.Contains("auth:logged_out");
                 var legacyRoots = new[] { LegacyMosPracticeDataDir, LegacyDataDir };
 
-                // 1. Merge JSONL files (oldest -> newest -> current CertiLab) without losing entries or breaking on corrupt lines
-                MergeJsonlFiles(
-                    new[] { LegacyDataDir, LegacyMosPracticeDataDir, target },
-                    Path.Combine(target, "history.jsonl"),
-                    isHistory: true);
-
-                MergeJsonlFiles(
-                    new[] { LegacyDataDir, LegacyMosPracticeDataDir, target },
-                    Path.Combine(target, "pending-sync.jsonl"),
-                    isHistory: false);
+                // 1. Merge JSONL files (oldest -> newest -> current CertiLab)
+                foreach (var (jKey, fName, isHist) in new[]
+                {
+                    ("jsonl:history.jsonl", "history.jsonl", true),
+                    ("jsonl:pending-sync.jsonl", "pending-sync.jsonl", false),
+                })
+                {
+                    if (journal.Contains(jKey)) continue;
+                    if (MergeJsonlFiles(new[] { LegacyDataDir, LegacyMosPracticeDataDir, target }, Path.Combine(target, fName), isHist))
+                    {
+                        journal.Add(jKey);
+                        journalChanged = true;
+                    }
+                    else
+                    {
+                        allSucceeded = false;
+                    }
+                }
 
                 // 2. Migrate single config / session / auth files, keeping newest valid copy
                 foreach (var fileName in SingleMigratedFiles)
                 {
+                    var fKey = $"file:{fileName}";
+                    bool isAuthBinary = fileName is "auth.dpapi" or "auth-session.dat" or "auth.dat";
+                    if (loggedOutFlag && isAuthBinary)
+                    {
+                        foreach (var dir in new[] { target, LegacyMosPracticeDataDir, LegacyDataDir })
+                        {
+                            var p = Path.Combine(dir, fileName);
+                            if (!File.Exists(p)) continue;
+                            try { File.Delete(p); }
+                            catch { allSucceeded = false; }
+                        }
+                        if (journal.Add(fKey)) journalChanged = true;
+                        continue;
+                    }
+
+                    if (journal.Contains(fKey)) continue;
+
                     string? bestSrc = null;
                     DateTime bestSrcUtc = DateTime.MinValue;
+                    bool anyLocked = false;
                     foreach (var root in legacyRoots)
                     {
                         if (!Directory.Exists(root)) continue;
                         var candidate = Path.Combine(root, fileName);
-                        if (!IsValidCandidateFile(candidate)) continue;
+                        var st = InspectCandidateFile(candidate);
+                        if (st == CandidateStatus.Locked)
+                        {
+                            anyLocked = true;
+                            break;
+                        }
+                        if (st != CandidateStatus.Valid) continue;
                         var mtime = File.GetLastWriteTimeUtc(candidate);
                         if (bestSrc == null || mtime > bestSrcUtc)
                         {
@@ -143,15 +331,48 @@ public static class ExamLibrary
                             bestSrcUtc = mtime;
                         }
                     }
-                    if (bestSrc == null) continue;
 
-                    var dst = Path.Combine(target, fileName);
-                    bool dstValid = IsValidCandidateFile(dst);
-                    DateTime dstUtc = dstValid ? File.GetLastWriteTimeUtc(dst) : DateTime.MinValue;
-                    if (!dstValid || bestSrcUtc > dstUtc)
+                    if (anyLocked)
                     {
-                        CopyFileAtomicPreserveTime(bestSrc, dst, bestSrcUtc);
+                        allSucceeded = false;
+                        continue;
                     }
+
+                    bool stepOk = true;
+                    if (bestSrc != null)
+                    {
+                        var dst = Path.Combine(target, fileName);
+                        var dstSt = InspectCandidateFile(dst);
+                        if (dstSt == CandidateStatus.Locked)
+                        {
+                            allSucceeded = false;
+                            continue;
+                        }
+                        bool dstValid = dstSt == CandidateStatus.Valid;
+                        DateTime dstUtc = dstValid ? File.GetLastWriteTimeUtc(dst) : DateTime.MinValue;
+                        if (!dstValid || bestSrcUtc > dstUtc)
+                        {
+                            stepOk = CopyFileAtomicPreserveTime(bestSrc, dst, bestSrcUtc);
+                        }
+                    }
+
+                    if (!stepOk)
+                    {
+                        allSucceeded = false;
+                        continue;
+                    }
+
+                    if (loggedOutFlag && string.Equals(fileName, "settings.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!ScrubAllSettingsAuthTokensStrict())
+                        {
+                            allSucceeded = false;
+                            continue;
+                        }
+                    }
+
+                    journal.Add(fKey);
+                    journalChanged = true;
                 }
 
                 // 3. Migrate subdirectories recursively without deleting legacy sources
@@ -161,86 +382,157 @@ public static class ExamLibrary
                     {
                         var srcSub = Path.Combine(root, sub);
                         if (!Directory.Exists(srcSub)) continue;
-                        CopyDirectorySafe(srcSub, Path.Combine(target, sub));
+                        if (!CopyDirectoryJournaled(srcSub, Path.Combine(target, sub), sub, journal, ref journalChanged))
+                            allSucceeded = false;
                     }
                 }
 
-                // 4. Write persistent marker ONLY after migration succeeds
-                var markerTmp = markerPath + ".tmp";
-                File.WriteAllText(markerTmp, JsonSerializer.Serialize(new
+                // 4. Write persistent .migration-v2.done ONLY when 100% of items succeeded!
+                if (allSucceeded)
                 {
-                    version = 2,
-                    completedAtUtc = DateTime.UtcNow.ToString("O")
-                }));
-                File.Move(markerTmp, markerPath, overwrite: true);
-                _migratedLegacyDataDir = true;
+                    WriteTextAtomicPid(markerPath, JsonSerializer.Serialize(new
+                    {
+                        version = 2,
+                        completedAtUtc = DateTime.UtcNow.ToString("O")
+                    }));
+                    var journalPath = Path.Combine(target, MigrationJournalFileName);
+                    try { if (File.Exists(journalPath)) File.Delete(journalPath); } catch { }
+                    _migratedLegacyDataDir = true;
+                }
+                else if (journalChanged)
+                {
+                    SaveJournalUnderLock(target, journal);
+                }
             }
             catch
             {
-                // Leave marker absent if target directory was inaccessible so next startup can retry safely.
+                // Leave marker absent so next startup can safely complete remaining items.
             }
         }
     }
 
-    private static bool IsValidCandidateFile(string path)
+    private static CandidateStatus InspectCandidateFile(string path)
     {
+        if (!File.Exists(path)) return CandidateStatus.Missing;
         try
         {
-            if (!File.Exists(path)) return false;
-            var fi = new FileInfo(path);
-            if (fi.Length <= 0) return false;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length <= 0) return CandidateStatus.CorruptOrEmpty;
             if (path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
-                using var _ = JsonDocument.Parse(File.ReadAllText(path));
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                var raw = sr.ReadToEnd();
+                try
+                {
+                    using var _ = JsonDocument.Parse(raw);
+                }
+                catch
+                {
+                    return CandidateStatus.CorruptOrEmpty;
+                }
             }
-            return true;
+            return CandidateStatus.Valid;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return CandidateStatus.Locked;
         }
         catch
         {
-            return false;
+            return CandidateStatus.CorruptOrEmpty;
         }
     }
 
-    private static void CopyFileAtomicPreserveTime(string src, string dst, DateTime srcUtc)
+    private static bool CopyFileAtomicPreserveTime(string src, string dst, DateTime srcUtc)
     {
+        var tmp = $"{dst}.{Environment.ProcessId}.mig.tmp";
         try
         {
             var dir = Path.GetDirectoryName(dst);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var tmp = dst + ".mig.tmp";
-            File.Copy(src, tmp, overwrite: true);
+            using (var inFs = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var outFs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                inFs.CopyTo(outFs);
+                outFs.Flush(flushToDisk: true);
+            }
             File.Move(tmp, dst, overwrite: true);
-            File.SetLastWriteTimeUtc(dst, srcUtc);
+            try { File.SetLastWriteTimeUtc(dst, srcUtc); } catch { }
+            return true;
         }
-        catch { }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            return false;
+        }
     }
 
-    private static void CopyDirectorySafe(string srcDir, string dstDir)
+    private static bool CopyDirectoryJournaled(
+        string srcDir,
+        string dstDir,
+        string relPrefix,
+        HashSet<string> journal,
+        ref bool journalChanged)
     {
+        bool ok = true;
         try
         {
             Directory.CreateDirectory(dstDir);
             foreach (var f in Directory.EnumerateFiles(srcDir))
             {
-                if (!IsValidCandidateFile(f)) continue;
+                var name = Path.GetFileName(f);
+                var jKey = $"sub:{relPrefix}/{name}";
+                if (journal.Contains(jKey)) continue;
+
+                var st = InspectCandidateFile(f);
+                if (st == CandidateStatus.Locked)
+                {
+                    ok = false;
+                    continue;
+                }
+                if (st != CandidateStatus.Valid)
+                {
+                    journal.Add(jKey);
+                    journalChanged = true;
+                    continue;
+                }
+
                 var srcUtc = File.GetLastWriteTimeUtc(f);
-                var dstF = Path.Combine(dstDir, Path.GetFileName(f));
-                bool dstValid = IsValidCandidateFile(dstF);
+                var dstF = Path.Combine(dstDir, name);
+                var dstSt = InspectCandidateFile(dstF);
+                if (dstSt == CandidateStatus.Locked)
+                {
+                    ok = false;
+                    continue;
+                }
+                bool dstValid = dstSt == CandidateStatus.Valid;
                 DateTime dstUtc = dstValid ? File.GetLastWriteTimeUtc(dstF) : DateTime.MinValue;
                 if (!dstValid || srcUtc > dstUtc)
                 {
-                    CopyFileAtomicPreserveTime(f, dstF, srcUtc);
+                    if (!CopyFileAtomicPreserveTime(f, dstF, srcUtc))
+                    {
+                        ok = false;
+                        continue;
+                    }
                 }
+                journal.Add(jKey);
+                journalChanged = true;
             }
             foreach (var sub in Directory.EnumerateDirectories(srcDir))
             {
-                CopyDirectorySafe(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+                var subName = Path.GetFileName(sub);
+                if (!CopyDirectoryJournaled(sub, Path.Combine(dstDir, subName), $"{relPrefix}/{subName}", journal, ref journalChanged))
+                    ok = false;
             }
         }
-        catch { }
+        catch
+        {
+            ok = false;
+        }
+        return ok;
     }
 
-    private static void MergeJsonlFiles(string[] orderedDirs, string dstFile, bool isHistory)
+    private static bool MergeJsonlFiles(string[] orderedDirs, string dstFile, bool isHistory)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var entries = new List<(string SortKey, int Order, string RawLine)>();
@@ -252,9 +544,18 @@ public static class ExamLibrary
             var p = Path.Combine(dir, Path.GetFileName(dstFile));
             if (!File.Exists(p)) continue;
             anySourceExisted = true;
-            string[] lines;
-            try { lines = File.ReadAllLines(p); }
-            catch { continue; }
+            var lines = new List<string>();
+            try
+            {
+                using var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                string? line;
+                while ((line = sr.ReadLine()) != null) lines.Add(line);
+            }
+            catch
+            {
+                return false;
+            }
 
             foreach (var raw in lines)
             {
@@ -292,14 +593,11 @@ public static class ExamLibrary
                         entries.Add((sortKey, order++, trimmed));
                     }
                 }
-                catch
-                {
-                    // Skip corrupt JSON line without losing valid lines.
-                }
+                catch { }
             }
         }
 
-        if (!anySourceExisted) return;
+        if (!anySourceExisted) return true;
 
         if (isHistory)
         {
@@ -309,21 +607,31 @@ public static class ExamLibrary
                 .ToList();
         }
 
+        var tmp = $"{dstFile}.{Environment.ProcessId}.mig.tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
-            var tmp = dstFile + ".mig.tmp";
-            File.WriteAllLines(tmp, entries.Select(e => e.RawLine));
+            var sb = new StringBuilder();
+            foreach (var e in entries) sb.AppendLine(e.RawLine);
+            var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+            using (var outFs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                outFs.Write(bytes, 0, bytes.Length);
+                outFs.Flush(flushToDisk: true);
+            }
             File.Move(tmp, dstFile, overwrite: true);
+            return true;
         }
-        catch { }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            return false;
+        }
     }
 
-    /// <summary>
-    /// Xóa LmsToken trong settings.json ở CẢ 3 thư mục (CertiLab, MosPractice, ExcelPractice) khi người dùng đăng xuất.
-    /// </summary>
-    public static void ClearAllLegacyAndCurrentAuthTokens()
+    private static bool ScrubAllSettingsAuthTokensStrict()
     {
+        bool allOk = true;
         var root = ResolveLocalAppDataRoot();
         foreach (var folder in new[] { "CertiLab", "MosPractice", "ExcelPractice" })
         {
@@ -331,7 +639,12 @@ public static class ExamLibrary
             if (!File.Exists(settingsFile)) continue;
             try
             {
-                var node = JsonNode.Parse(File.ReadAllText(settingsFile)) as JsonObject;
+                string raw;
+                using (var fs = new FileStream(settingsFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    raw = sr.ReadToEnd();
+
+                var node = JsonNode.Parse(raw) as JsonObject;
                 if (node == null) continue;
                 bool changed = false;
                 foreach (var key in node.Select(kv => kv.Key).ToList())
@@ -348,13 +661,26 @@ public static class ExamLibrary
                 }
                 if (changed)
                 {
-                    var tmp = settingsFile + ".tmp";
-                    File.WriteAllText(tmp, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-                    File.Move(tmp, settingsFile, overwrite: true);
+                    WriteTextAtomicPid(settingsFile, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
                 }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                allOk = false;
             }
             catch { }
         }
+        return allOk;
+    }
+
+    /// <summary>
+    /// Xóa LmsToken trong settings.json ở CẢ 3 thư mục (CertiLab, MosPractice, ExcelPractice) khi người dùng đăng xuất,
+    /// đồng thời ghi nhận vào journal để kể cả khi tệp cũ đang bị khóa thì lúc mở khóa cũng không bao giờ sống lại.
+    /// </summary>
+    public static void ClearAllLegacyAndCurrentAuthTokens()
+    {
+        MarkMigrationItemsHandled("auth:logged_out", "file:auth.dpapi", "file:auth-session.dat", "file:auth.dat");
+        ScrubAllSettingsAuthTokensStrict();
     }
     public static string DefaultDir => Path.Combine(DataDir, "Exams");
     static string SettingsPath => Path.Combine(DataDir, "settings.json");

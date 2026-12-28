@@ -49,6 +49,11 @@ internal static class Program
             Environment.ExitCode = ResilienceSelfTest.RunChildFlushWorker(args[1], args[2], int.TryParse(args[3], out var ms) ? ms : 350);
             return;
         }
+        if (args.Length >= 2 && args[0].Equals("--self-test-migrate-proc", StringComparison.OrdinalIgnoreCase))
+        {
+            Environment.ExitCode = ResilienceSelfTest.RunChildMigrateWorker(args[1]);
+            return;
+        }
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -106,11 +111,8 @@ internal static class Program
         }
 
         // 4. Startup self-healing (if previous session crashed / was End-Tasked) & Start Menu recovery shortcut
-        AppBrand.EnsureDataMigrated();
         ScreenRecovery.SelfHealOnStartup();
         ScreenRecovery.EnsureStartMenuResetShortcut();
-        // Gọi ngầm /health để đánh thức máy chủ Render ngay khi mở app (không chặn giao diện)
-        ExamEngine.ApiClient.Shared.WarmUpInBackground(SecureAuthStore.ResolveDefaultServerUrl());
 
         string? examPath = null;
         string? launchUri = null;
@@ -182,6 +184,10 @@ internal static class Program
             SingleInstanceCoordinator.TryForwardArgsToRunningInstance(args);
             return;
         }
+
+        // Run %LOCALAPPDATA% migration & background /health wake ONLY in the primary instance
+        AppBrand.EnsureDataMigrated();
+        ExamEngine.ApiClient.Shared.WarmUpInBackground(SecureAuthStore.ResolveDefaultServerUrl());
 
         if (pickOffice && string.IsNullOrWhiteSpace(examPath) && string.IsNullOrWhiteSpace(launchUri))
         {

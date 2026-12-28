@@ -39,11 +39,17 @@ internal static class ExamSessionController
                 done = doneTasks.ToArray(),
                 savedAt = DateTime.UtcNow.ToString("O")
             };
-            var tmp = sessionPath + ".tmp";
+            var tmp = $"{sessionPath}.{Environment.ProcessId}.tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(payload));
             File.Move(tmp, sessionPath, overwrite: true);
         }
         catch { }
+    }
+
+    public static void ClearSavedSession(string sessionPath)
+    {
+        ExamLibrary.MarkMigrationItemsHandled("file:saved-session.json");
+        try { if (File.Exists(sessionPath)) File.Delete(sessionPath); } catch { }
     }
 
     public static object BuildDockStatePayload(

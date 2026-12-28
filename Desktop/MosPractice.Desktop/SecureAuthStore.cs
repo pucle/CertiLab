@@ -132,13 +132,20 @@ public static class SecureAuthStore
     {
         Directory.CreateDirectory(AppDir);
         var plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(session));
-        var tmp = AuthPath + ".tmp";
-        File.WriteAllBytes(tmp, Protect(plain));
+        var tmp = $"{AuthPath}.{Environment.ProcessId}.tmp";
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            var cipher = Protect(plain);
+            fs.Write(cipher, 0, cipher.Length);
+            fs.Flush(flushToDisk: true);
+        }
         File.Move(tmp, AuthPath, overwrite: true);
     }
 
     public static void Logout()
     {
+        // Record handled journal entries FIRST so even locked legacy auth files can never resurrect after unlock!
+        ExamEngine.ExamLibrary.MarkMigrationItemsHandled("auth:logged_out", "file:auth.dpapi", "file:auth-session.dat", "file:auth.dat");
         foreach (var dir in new[] { AppDir, LegacyAppDir, LegacyExcelAppDir })
         {
             foreach (var name in AuthFileNames)

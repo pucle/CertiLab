@@ -659,6 +659,144 @@ internal static class ResilienceSelfTest
                     && string.IsNullOrEmpty(addinTokAfterLogout)
                     && !anyLegacyAuthFileLeft,
                     $"before={beforeLogout.IsSignedIn} after={afterReopen.IsSignedIn} addinTok='{addinTokAfterLogout}' anyLegacyLeft={anyLegacyAuthFileLeft}");
+
+                // -----------------------------------------------------------------
+                // COMMIT 2 SUITE:
+                // - Queue lock contention: never read/write queue unlocked; spool aside & merge once lock frees.
+                // - Journaled cross-process migration: PID temp files, only seal .migration-v2.done when ALL items succeed,
+                //   and Logout / ClearSavedSession record journal entries even while legacy files are locked!
+                // -----------------------------------------------------------------
+                var c2QueueFile = Path.Combine(tmp, "c2_queue", "pending-sync.jsonl");
+                Directory.CreateDirectory(Path.GetDirectoryName(c2QueueFile)!);
+                File.WriteAllText(c2QueueFile, "");
+                ApiClient.PendingQueuePathOverride = c2QueueFile;
+
+                using (var heldRwLock = new FileStream(c2QueueFile + ".rw.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                using (var heldQueueExcl = new FileStream(c2QueueFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    ApiClient.EnqueuePendingPost(
+                        mockBase,
+                        "/api/sessions/att_c2_spool/sync-result",
+                        "{\"score1000\":925}",
+                        "idem-c2-spool-1",
+                        userId: "user_C2",
+                        attemptId: "att_c2_spool",
+                        examTitle: "Spool Exam C2",
+                        score1000: 925);
+                }
+                var afterSpoolDrain = ApiClient.GetPendingItems("user_C2");
+                var spoolDir = Path.Combine(Path.GetDirectoryName(c2QueueFile)!, "pending-spool");
+                int leftoverSpool = Directory.Exists(spoolDir) ? Directory.GetFiles(spoolDir, "spool_*.json").Length : 0;
+                Assert("C2.1 Queue lock contention spools submission without touching locked queue and merges cleanly after unlock",
+                    afterSpoolDrain.Count == 1
+                    && afterSpoolDrain[0].IdempotencyKey == "idem-c2-spool-1"
+                    && afterSpoolDrain[0].Score1000 == 925
+                    && leftoverSpool == 0,
+                    $"count={afterSpoolDrain.Count} leftoverSpool={leftoverSpool}");
+
+                // C2.2: Locked legacy history.jsonl blocks .migration-v2.done; ClearSavedSession records journal so deleted session never resurrects
+                var c2PartRoot = Path.Combine(tmp, "c2_partial_mig");
+                ExamLibrary.LocalAppDataRootOverride = c2PartRoot;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                var c2PartCerti = Path.Combine(c2PartRoot, "CertiLab");
+                var c2PartMos = Path.Combine(c2PartRoot, "MosPractice");
+                Directory.CreateDirectory(c2PartMos);
+                File.WriteAllLines(Path.Combine(c2PartMos, "history.jsonl"), new[]
+                {
+                    "{\"at\":\"2026-12-21T08:00:00Z\",\"app\":\"excel\",\"title\":\"Locked H1\",\"mode\":\"training\",\"score1000\":810,\"passed\":true}",
+                    "{\"at\":\"2026-12-22T08:00:00Z\",\"app\":\"word\",\"title\":\"Locked H2\",\"mode\":\"testing\",\"score1000\":840,\"passed\":true}"
+                });
+                File.WriteAllText(Path.Combine(c2PartMos, "saved-session.json"), "{\"examId\":\"mos-sess-c2\"}");
+                File.WriteAllText(Path.Combine(c2PartMos, "desktop-prefs.json"), "{\"uiLang\":\"en\"}");
+
+                bool markerWhileLocked;
+                bool sessionMigratedFirstPass;
+                using (var lockedHist = new FileStream(Path.Combine(c2PartMos, "history.jsonl"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    AppBrand.EnsureDataMigrated();
+                    markerWhileLocked = File.Exists(Path.Combine(c2PartCerti, ExamLibrary.MigrationMarkerFileName));
+                    sessionMigratedFirstPass = File.Exists(Path.Combine(c2PartCerti, "saved-session.json"));
+                    // User finishes/clears saved session before second migration run
+                    ExamSessionController.ClearSavedSession(Path.Combine(c2PartCerti, "saved-session.json"));
+                }
+                // Now MosPractice\history.jsonl is unlocked -> simulate app restart
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                AppBrand.EnsureDataMigrated();
+                var c2HistLines = File.Exists(Path.Combine(c2PartCerti, "history.jsonl"))
+                    ? File.ReadAllLines(Path.Combine(c2PartCerti, "history.jsonl")).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray()
+                    : Array.Empty<string>();
+                Assert("C2.2 Locked file defers .migration-v2.done; retry migrates unlocked history without resurrecting cleared saved-session",
+                    !markerWhileLocked
+                    && sessionMigratedFirstPass
+                    && c2HistLines.Length == 2
+                    && File.Exists(Path.Combine(c2PartCerti, ExamLibrary.MigrationMarkerFileName))
+                    && !File.Exists(Path.Combine(c2PartCerti, "saved-session.json")),
+                    $"markerWhileLocked={markerWhileLocked} sessFirst={sessionMigratedFirstPass} histLines={c2HistLines.Length} markerAfter={File.Exists(Path.Combine(c2PartCerti, ExamLibrary.MigrationMarkerFileName))} sessResurrected={File.Exists(Path.Combine(c2PartCerti, "saved-session.json"))}");
+
+                // C2.3: Legacy auth.dpapi & settings.json locked -> Logout() -> unlock -> restart & EnsureDataMigrated -> STILL NOT SIGNED IN!
+                var c2LoRoot = Path.Combine(tmp, "c2_locked_logout");
+                ExamLibrary.LocalAppDataRootOverride = c2LoRoot;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                var c2LoCerti = Path.Combine(c2LoRoot, "CertiLab");
+                var c2LoMos = Path.Combine(c2LoRoot, "MosPractice");
+                Directory.CreateDirectory(c2LoMos);
+                File.WriteAllBytes(Path.Combine(c2LoMos, "auth.dpapi"), dpapiBytes);
+                File.WriteAllText(Path.Combine(c2LoMos, "settings.json"), "{\"LmsUrl\":\"https://certilab.example\",\"LmsToken\":\"locked_tok_999\",\"Language\":\"vi\"}");
+
+                using (var lockAuth = new FileStream(Path.Combine(c2LoMos, "auth.dpapi"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                using (var lockSet = new FileStream(Path.Combine(c2LoMos, "settings.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    AppBrand.EnsureDataMigrated();
+                    SecureAuthStore.Logout();
+                }
+                // Legacy auth files are now unlocked on disk! Simulate full app restart:
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                AppBrand.EnsureDataMigrated();
+                var afterLockedLogout = SecureAuthStore.Load();
+                var (_, addinTokLockedLogout, _) = ExamLibrary.GetLms();
+                Assert("C2.3 Legacy auth locked -> Logout -> unlock -> restart remains signed out (journal prevents auth resurrection)",
+                    !afterLockedLogout.IsSignedIn
+                    && string.IsNullOrEmpty(addinTokLockedLogout)
+                    && !File.Exists(Path.Combine(c2LoCerti, "auth.dpapi")),
+                    $"isSignedIn={afterLockedLogout.IsSignedIn} addinTok='{addinTokLockedLogout}' authExists={File.Exists(Path.Combine(c2LoCerti, "auth.dpapi"))}");
+
+                // C2.4: Two OS processes running EnsureDataMigrated simultaneously use cross-process lock & PID temp files cleanly
+                var c2MpRoot = Path.Combine(tmp, "c2_multiproc_mig");
+                var c2MpMos = Path.Combine(c2MpRoot, "MosPractice");
+                Directory.CreateDirectory(Path.Combine(c2MpMos, "Exams"));
+                File.WriteAllLines(Path.Combine(c2MpMos, "history.jsonl"),
+                    Enumerable.Range(1, 30).Select(i => $"{{\"at\":\"2026-12-20T10:{i:00}:00Z\",\"app\":\"excel\",\"title\":\"MP {i}\",\"mode\":\"training\",\"score1000\":800,\"passed\":true}}"));
+                for (int i = 1; i <= 5; i++)
+                    File.WriteAllText(Path.Combine(c2MpMos, "Exams", $"e{i}.json"), $"{{\"id\":\"e{i}\"}}");
+
+                ExamLibrary.LocalAppDataRootOverride = c2MpRoot;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                var selfExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MosPractice.Desktop.exe");
+                using var childMig = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(selfExe, $"--self-test-migrate-proc \"{c2MpRoot}\"")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                AppBrand.EnsureDataMigrated();
+                childMig?.WaitForExit(10000);
+                var c2MpCerti = Path.Combine(c2MpRoot, "CertiLab");
+                var mpHistCount = File.Exists(Path.Combine(c2MpCerti, "history.jsonl"))
+                    ? File.ReadAllLines(Path.Combine(c2MpCerti, "history.jsonl")).Count(l => !string.IsNullOrWhiteSpace(l))
+                    : 0;
+                var leftoverTmpCount = Directory.Exists(c2MpCerti)
+                    ? Directory.GetFiles(c2MpCerti, "*.tmp", SearchOption.AllDirectories).Length
+                    : -1;
+                Assert("C2.4 Two concurrent OS processes migrate cleanly with 30/30 history entries and 0 leftover .tmp files",
+                    (childMig == null || childMig.ExitCode == 0)
+                    && mpHistCount == 30
+                    && File.Exists(Path.Combine(c2MpCerti, ExamLibrary.MigrationMarkerFileName))
+                    && leftoverTmpCount == 0,
+                    $"childExit={childMig?.ExitCode} mpHist={mpHistCount} leftoverTmp={leftoverTmpCount}");
             }
             finally
             {
@@ -692,6 +830,15 @@ internal static class ResilienceSelfTest
         });
         using var client = new ApiClient(handler);
         client.FlushPendingPostsDetailedAsync("tok_A", "user_A", forceNow: true).GetAwaiter().GetResult();
+        return 0;
+    }
+
+    public static int RunChildMigrateWorker(string appDataRoot)
+    {
+        ExamLibrary.LocalAppDataRootOverride = appDataRoot;
+        ExamLibrary.ResetMigrationCacheForTesting();
+        AppBrand.ResetMigrationCacheForTesting();
+        AppBrand.EnsureDataMigrated();
         return 0;
     }
 

@@ -80,6 +80,9 @@ public sealed class ApiClient : IDisposable
             ? PendingQueuePathOverride!
             : Path.Combine(ExamLibrary.DataDir, "pending-sync.jsonl");
 
+    private static string PendingSpoolDir =>
+        Path.Combine(Path.GetDirectoryName(PendingQueuePath) ?? AppContext.BaseDirectory, "pending-spool");
+
     public ApiClient(HttpMessageHandler? handler = null)
     {
         _http = handler != null
@@ -379,12 +382,142 @@ public sealed class ApiClient : IDisposable
         }
     }
 
-    private static T WithQueueRwLock<T>(Func<T> action)
+    private static (bool Acquired, T Value) TryWithQueueRwLock<T>(Func<T> action, T fallback = default!, int maxWaitMs = 1500)
     {
         lock (QueueFileLock)
         {
-            using var rw = TryAcquireCrossProcessLock(PendingQueuePath + ".rw.lock", maxWaitMs: 1500);
-            return action();
+            using var rw = TryAcquireCrossProcessLock(PendingQueuePath + ".rw.lock", maxWaitMs);
+            if (rw == null)
+                return (false, fallback);
+            DrainSpoolIntoQueueLocked();
+            return (true, action());
+        }
+    }
+
+    private static void WriteToSpoolAtomic(PendingSyncItem it)
+    {
+        var dir = PendingSpoolDir;
+        Directory.CreateDirectory(dir);
+        var baseName = $"spool_{DateTimeOffset.UtcNow.UtcTicks:D20}_{Environment.ProcessId}_{Guid.NewGuid():N}.json";
+        var finalPath = Path.Combine(dir, baseName);
+        var tmpPath = finalPath + $".{Environment.ProcessId}.tmp";
+        var json = JsonSerializer.Serialize(new
+        {
+            id = it.Id,
+            userId = it.UserId,
+            attemptId = it.AttemptId,
+            examTitle = it.ExamTitle,
+            score1000 = it.Score1000,
+            baseUrl = it.BaseUrl,
+            path = it.Path,
+            body = it.Body,
+            idempotencyKey = it.IdempotencyKey,
+            status = it.Status,
+            retryCount = it.RetryCount,
+            nextRetryUtc = it.NextRetryUtc.ToString("O"),
+            lastError = it.LastError,
+            queuedAtUtc = it.QueuedAtUtc
+        });
+        var bytes = new UTF8Encoding(false).GetBytes(json);
+        using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush(flushToDisk: true);
+        }
+        File.Move(tmpPath, finalPath, overwrite: true);
+    }
+
+    private static PendingSyncItem? TryParseQueueJsonElement(JsonElement r)
+    {
+        if (r.ValueKind != JsonValueKind.Object) return null;
+        return new PendingSyncItem
+        {
+            Id = r.TryGetProperty("id", out var idp) ? (idp.GetString() ?? Guid.NewGuid().ToString("N")[..12]) : Guid.NewGuid().ToString("N")[..12],
+            UserId = r.TryGetProperty("userId", out var up) ? (up.GetString() ?? "") : "",
+            AttemptId = r.TryGetProperty("attemptId", out var ap) ? (ap.GetString() ?? "") : "",
+            ExamTitle = r.TryGetProperty("examTitle", out var tp) ? (tp.GetString() ?? "") : "",
+            Score1000 = r.TryGetProperty("score1000", out var sp) && sp.TryGetInt32(out var sv) ? sv : 0,
+            BaseUrl = r.TryGetProperty("baseUrl", out var bp) ? (bp.GetString() ?? "") : "",
+            Path = r.TryGetProperty("path", out var pp) ? (pp.GetString() ?? "") : "",
+            Body = r.TryGetProperty("body", out var bodyp) ? (bodyp.GetString() ?? "{}") : "{}",
+            IdempotencyKey = r.TryGetProperty("idempotencyKey", out var ik) ? (ik.GetString() ?? Guid.NewGuid().ToString("N")) : Guid.NewGuid().ToString("N"),
+            Status = r.TryGetProperty("status", out var stp) ? (stp.GetString() ?? "pending") : "pending",
+            RetryCount = r.TryGetProperty("retryCount", out var rc) && rc.TryGetInt32(out var rcv) ? rcv : 0,
+            NextRetryUtc = r.TryGetProperty("nextRetryUtc", out var nr) && DateTimeOffset.TryParse(nr.GetString(), out var nrv) ? nrv : DateTimeOffset.UtcNow,
+            LastError = r.TryGetProperty("lastError", out var le) ? (le.GetString() ?? "") : "",
+            QueuedAtUtc = r.TryGetProperty("queuedAtUtc", out var qa) ? (qa.GetString() ?? DateTimeOffset.UtcNow.ToString("O")) : DateTimeOffset.UtcNow.ToString("O"),
+        };
+    }
+
+    private static List<PendingSyncItem> ReadSpoolSnapshotSafe()
+    {
+        var list = new List<PendingSyncItem>();
+        var dir = PendingSpoolDir;
+        if (!Directory.Exists(dir)) return list;
+        foreach (var f in Directory.EnumerateFiles(dir, "spool_*.json").OrderBy(x => x, StringComparer.Ordinal))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(f, Encoding.UTF8));
+                var parsed = TryParseQueueJsonElement(doc.RootElement);
+                if (parsed != null) list.Add(parsed);
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    private static void DrainSpoolIntoQueueLocked()
+    {
+        var dir = PendingSpoolDir;
+        if (!Directory.Exists(dir)) return;
+        string[] spoolFiles;
+        try
+        {
+            spoolFiles = Directory.GetFiles(dir, "spool_*.json")
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToArray();
+        }
+        catch { return; }
+        if (spoolFiles.Length == 0) return;
+
+        try
+        {
+            var items = ReadQueueInternal();
+            var consumed = new List<string>(spoolFiles.Length);
+            bool modified = false;
+            foreach (var sf in spoolFiles)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(sf, Encoding.UTF8));
+                    var parsed = TryParseQueueJsonElement(doc.RootElement);
+                    if (parsed != null && !items.Any(x => string.Equals(x.IdempotencyKey, parsed.IdempotencyKey, StringComparison.Ordinal)))
+                    {
+                        items.Add(parsed);
+                        modified = true;
+                    }
+                    consumed.Add(sf);
+                }
+                catch (IOException)
+                {
+                    // Another writer is still finishing this spool file -> leave for next pass
+                }
+                catch
+                {
+                    consumed.Add(sf);
+                }
+            }
+            if (modified)
+                WriteQueueAtomicInternal(items);
+            foreach (var sf in consumed)
+            {
+                try { File.Delete(sf); } catch { }
+            }
+        }
+        catch
+        {
+            // Main queue file temporarily locked by external scanner -> keep spool files intact for next pass!
         }
     }
 
@@ -402,24 +535,8 @@ public sealed class ApiClient : IDisposable
             try
             {
                 using var doc = JsonDocument.Parse(line);
-                var r = doc.RootElement;
-                items.Add(new PendingSyncItem
-                {
-                    Id = r.TryGetProperty("id", out var idp) ? (idp.GetString() ?? Guid.NewGuid().ToString("N")[..12]) : Guid.NewGuid().ToString("N")[..12],
-                    UserId = r.TryGetProperty("userId", out var up) ? (up.GetString() ?? "") : "",
-                    AttemptId = r.TryGetProperty("attemptId", out var ap) ? (ap.GetString() ?? "") : "",
-                    ExamTitle = r.TryGetProperty("examTitle", out var tp) ? (tp.GetString() ?? "") : "",
-                    Score1000 = r.TryGetProperty("score1000", out var sp) && sp.TryGetInt32(out var sv) ? sv : 0,
-                    BaseUrl = r.TryGetProperty("baseUrl", out var bp) ? (bp.GetString() ?? "") : "",
-                    Path = r.TryGetProperty("path", out var pp) ? (pp.GetString() ?? "") : "",
-                    Body = r.TryGetProperty("body", out var bodyp) ? (bodyp.GetString() ?? "{}") : "{}",
-                    IdempotencyKey = r.TryGetProperty("idempotencyKey", out var ik) ? (ik.GetString() ?? Guid.NewGuid().ToString("N")) : Guid.NewGuid().ToString("N"),
-                    Status = r.TryGetProperty("status", out var stp) ? (stp.GetString() ?? "pending") : "pending",
-                    RetryCount = r.TryGetProperty("retryCount", out var rc) && rc.TryGetInt32(out var rcv) ? rcv : 0,
-                    NextRetryUtc = r.TryGetProperty("nextRetryUtc", out var nr) && DateTimeOffset.TryParse(nr.GetString(), out var nrv) ? nrv : DateTimeOffset.UtcNow,
-                    LastError = r.TryGetProperty("lastError", out var le) ? (le.GetString() ?? "") : "",
-                    QueuedAtUtc = r.TryGetProperty("queuedAtUtc", out var qa) ? (qa.GetString() ?? DateTimeOffset.UtcNow.ToString("O")) : DateTimeOffset.UtcNow.ToString("O"),
-                });
+                var parsed = TryParseQueueJsonElement(doc.RootElement);
+                if (parsed != null) items.Add(parsed);
             }
             catch { }
         }
@@ -491,8 +608,12 @@ public sealed class ApiClient : IDisposable
     {
         try
         {
-            return WithQueueRwLock(() =>
-                ReadQueueInternal().Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path)));
+            var res = TryWithQueueRwLock(
+                () => ReadQueueInternal().Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path)),
+                fallback: -1,
+                maxWaitMs: 500);
+            if (res.Acquired) return res.Value;
+            return ReadSpoolSnapshotSafe().Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path));
         }
         catch { return 0; }
     }
@@ -504,13 +625,20 @@ public sealed class ApiClient : IDisposable
             return new List<PendingSyncItem>();
         try
         {
-            return WithQueueRwLock(() =>
+            var res = TryWithQueueRwLock(() =>
             {
                 var all = ReadQueueInternal();
                 return all.Where(x =>
                     !string.IsNullOrWhiteSpace(x.UserId) &&
                     string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)).ToList();
-            });
+            }, fallback: null, maxWaitMs: 600);
+            if (res.Acquired && res.Value != null)
+                return res.Value;
+
+            // Do NOT read pending-sync.jsonl without holding .rw.lock; surface spooled items until lock frees
+            return ReadSpoolSnapshotSafe()
+                .Where(x => !string.IsNullOrWhiteSpace(x.UserId) && string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
         }
         catch { return new List<PendingSyncItem>(); }
     }
@@ -526,35 +654,46 @@ public sealed class ApiClient : IDisposable
         int score1000 = 0,
         string? lastError = null)
     {
+        var newItem = new PendingSyncItem
+        {
+            UserId = userId ?? "",
+            AttemptId = attemptId ?? "",
+            ExamTitle = examTitle ?? "",
+            Score1000 = score1000,
+            BaseUrl = baseUrl,
+            Path = pathAndQuery,
+            Body = jsonBody,
+            IdempotencyKey = idempotencyKey,
+            Status = "pending",
+            RetryCount = 0,
+            NextRetryUtc = DateTimeOffset.UtcNow,
+            LastError = lastError ?? "",
+            QueuedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+        };
+
         try
         {
-            WithQueueRwLock(() =>
+            var res = TryWithQueueRwLock(() =>
             {
                 var items = ReadQueueInternal();
-                // Deduplicate by idempotencyKey so retries never create duplicate queue lines
                 if (items.Any(x => string.Equals(x.IdempotencyKey, idempotencyKey, StringComparison.Ordinal)))
-                    return 0;
-                items.Add(new PendingSyncItem
-                {
-                    UserId = userId ?? "",
-                    AttemptId = attemptId ?? "",
-                    ExamTitle = examTitle ?? "",
-                    Score1000 = score1000,
-                    BaseUrl = baseUrl,
-                    Path = pathAndQuery,
-                    Body = jsonBody,
-                    IdempotencyKey = idempotencyKey,
-                    Status = "pending",
-                    RetryCount = 0,
-                    NextRetryUtc = DateTimeOffset.UtcNow,
-                    LastError = lastError ?? "",
-                    QueuedAtUtc = DateTimeOffset.UtcNow.ToString("O")
-                });
+                    return true;
+                items.Add(newItem);
                 WriteQueueAtomicInternal(items);
-                return 1;
-            });
+                return true;
+            }, fallback: false, maxWaitMs: 500);
+
+            if (!res.Acquired || !res.Value)
+            {
+                // Lock busy -> NEVER touch pending-sync.jsonl unlocked AND NEVER drop student work: write to isolated spool!
+                WriteToSpoolAtomic(newItem);
+            }
         }
-        catch { }
+        catch
+        {
+            // Main queue file locked or failed -> write to isolated PID+GUID spool file so work is never lost!
+            try { WriteToSpoolAtomic(newItem); } catch { }
+        }
     }
 
     public async Task<int> FlushPendingPostsAsync(string? bearerToken = null, CancellationToken ct = default)
@@ -595,7 +734,12 @@ public sealed class ApiClient : IDisposable
                 return new SyncFlushResult(0, GetPendingItems(currentUserId).Count, 0, "Đang đồng bộ ở tiến trình khác.");
             }
 
-            List<PendingSyncItem> snapshot = WithQueueRwLock(ReadQueueInternal);
+            var snapLock = TryWithQueueRwLock(ReadQueueInternal, fallback: null, maxWaitMs: 1500);
+            if (!snapLock.Acquired || snapLock.Value == null)
+            {
+                return new SyncFlushResult(0, GetPendingItems(currentUserId).Count, 0, "Tệp hàng đợi đang bận ở tiến trình khác — sẽ tự thử lại.");
+            }
+            List<PendingSyncItem> snapshot = snapLock.Value;
             if (snapshot.Count == 0) return new SyncFlushResult(0, 0, 0);
 
             var sentKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -646,8 +790,8 @@ public sealed class ApiClient : IDisposable
                 }
             }
 
-            // 2. Re-read current queue from disk under lock and ONLY remove items actually sent (preserving any mid-flush EnqueuePendingPost & ownerless items!)
-            int remainingForUser = WithQueueRwLock(() =>
+            // 2. Re-read current queue from disk ONLY when holding .rw.lock and ONLY remove items actually sent
+            var postFlush = TryWithQueueRwLock(() =>
             {
                 var fresh = ReadQueueInternal();
                 var merged = new List<PendingSyncItem>(fresh.Count);
@@ -671,7 +815,8 @@ public sealed class ApiClient : IDisposable
                 return merged.Count(x =>
                     !string.IsNullOrWhiteSpace(x.UserId) &&
                     string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase));
-            });
+            }, fallback: -1, maxWaitMs: 3000);
+            int remainingForUser = postFlush.Acquired ? postFlush.Value : GetPendingItems(currentUserId).Count;
 
             NotifyQueueChanged();
             return new SyncFlushResult(sent, remainingForUser, failed, lastErr);
@@ -703,7 +848,10 @@ public sealed class ApiClient : IDisposable
             if (xprocFlushLock == null)
                 return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0, "Đang đồng bộ ở tiến trình khác.");
 
-            List<PendingSyncItem> snapshot = WithQueueRwLock(ReadQueueInternal);
+            var snapLock = TryWithQueueRwLock(ReadQueueInternal, fallback: null, maxWaitMs: 1500);
+            if (!snapLock.Acquired || snapLock.Value == null)
+                return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0, "Tệp hàng đợi đang bận ở tiến trình khác — hãy thử lại sau vài giây.");
+            List<PendingSyncItem> snapshot = snapLock.Value;
             var candidates = snapshot
                 .Where(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path))
                 .ToList();
@@ -742,7 +890,7 @@ public sealed class ApiClient : IDisposable
                 }
             }
 
-            int remainingUnclaimed = WithQueueRwLock(() =>
+            var postClaim = TryWithQueueRwLock(() =>
             {
                 var fresh = ReadQueueInternal();
                 var merged = new List<PendingSyncItem>(fresh.Count);
@@ -758,7 +906,8 @@ public sealed class ApiClient : IDisposable
                 }
                 WriteQueueAtomicInternal(merged);
                 return merged.Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path));
-            });
+            }, fallback: -1, maxWaitMs: 3000);
+            int remainingUnclaimed = postClaim.Acquired ? postClaim.Value : GetUnclaimedSyncResultCount();
 
             NotifyQueueChanged();
             return new SyncFlushResult(sent, remainingUnclaimed, rejected, lastErr);
