@@ -12,21 +12,19 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
 import zipfile
 from pathlib import Path
 
-os.environ["DATABASE_URL"] = ""  # force isolated SQLite for deterministic local test
-_tmp_dir = tempfile.mkdtemp(prefix="mos_master_test_")
-os.environ["LMS_DATA"] = _tmp_dir
-os.environ["LMS_DB"] = str(Path(_tmp_dir) / "lms.db")
-
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient  # noqa: E402
+import db as db_mod  # noqa: E402
 import server  # noqa: E402
 from auth import issue_token  # noqa: E402
 from db import get_db  # noqa: E402
@@ -45,7 +43,7 @@ def _make_student_token(user_id: str, name: str, code: str) -> str:
     )
 
 
-def run_all() -> None:
+def _run_with_isolated_sqlite(tmp_dir: str) -> None:
     client = TestClient(server.app)
 
     tok_a = _make_student_token("stu_master_a", "Le Dinh Phuc", "SV202601")
@@ -173,10 +171,33 @@ def run_all() -> None:
     print(f"[PASS] 6. /api/addin/update-manifest returned v{um_data['latestVersion']} in {dt_ms:.1f} ms")
 
 
-if __name__ == "__main__":
+def run_all() -> None:
+    prev_env = {k: os.environ.get(k) for k in ("DATABASE_URL", "LMS_DATA", "LMS_DB")}
+    tmp_dir = tempfile.mkdtemp(prefix="mos_master_test_")
     try:
-        run_all()
-        print("\nALL 6 MASTER INTEGRATION TESTS PASSED!")
+        os.environ["DATABASE_URL"] = ""
+        os.environ["LMS_DATA"] = tmp_dir
+        os.environ["LMS_DB"] = str(Path(tmp_dir) / "lms.db")
+        if hasattr(db_mod, "reset_db_cache"):
+            db_mod.reset_db_cache()
+        if hasattr(server, "init_runtime"):
+            server.init_runtime()
+        _run_with_isolated_sqlite(tmp_dir)
     finally:
-        import shutil
-        shutil.rmtree(_tmp_dir, ignore_errors=True)
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if hasattr(db_mod, "reset_db_cache"):
+            db_mod.reset_db_cache()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_master_integration_e2e() -> None:
+    run_all()
+
+
+if __name__ == "__main__":
+    run_all()
+    print("\nALL 6 MASTER INTEGRATION TESTS PASSED!")

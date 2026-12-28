@@ -9,19 +9,19 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
-os.environ["DATABASE_URL"] = ""
-_tmp = tempfile.mkdtemp(prefix="mos_open_test_")
-os.environ["LMS_DATA"] = _tmp
-os.environ["LMS_DB"] = str(Path(_tmp) / "lms.db")
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import db as db_mod  # noqa: E402
 import server  # noqa: E402
 from auth import issue_token  # noqa: E402
 from db import get_db  # noqa: E402
@@ -59,7 +59,7 @@ def validate_package(raw: bytes, expected_app: str) -> int:
     return tasks
 
 
-def run_all() -> None:
+def _run_with_isolated_sqlite() -> None:
     c = TestClient(server.app)
     db = get_db(Path(os.environ["LMS_DATA"]))
     hdr = {"Authorization": "Bearer " + _token("stu_open_a", "Hoc Vien A", "SV900001")}
@@ -156,6 +156,33 @@ def run_all() -> None:
     print("[PASS] 6. 'Làm mới' (restart): bản cũ archived, bản mới được tạo")
 
     print("\nALL OPEN-SESSION TESTS PASSED!")
+
+
+def run_all() -> None:
+    prev_env = {k: os.environ.get(k) for k in ("DATABASE_URL", "LMS_DATA", "LMS_DB")}
+    tmp_dir = tempfile.mkdtemp(prefix="mos_open_test_")
+    try:
+        os.environ["DATABASE_URL"] = ""
+        os.environ["LMS_DATA"] = tmp_dir
+        os.environ["LMS_DB"] = str(Path(tmp_dir) / "lms.db")
+        if hasattr(db_mod, "reset_db_cache"):
+            db_mod.reset_db_cache()
+        if hasattr(server, "init_runtime"):
+            server.init_runtime()
+        _run_with_isolated_sqlite()
+    finally:
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if hasattr(db_mod, "reset_db_cache"):
+            db_mod.reset_db_cache()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_open_session_my_items_e2e() -> None:
+    run_all()
 
 
 if __name__ == "__main__":
