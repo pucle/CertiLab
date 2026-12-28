@@ -1,0 +1,16 @@
+CertiLab — Điều khoản sử dụng (End-User License Terms)
+======================================================
+
+[Tiếng Việt]
+1. CertiLab là phần mềm luyện thi và mô phỏng chứng chỉ Microsoft Office Specialist (MOS) dành cho mục đích học tập, giảng dạy và kiểm tra nội bộ.
+2. Phần mềm được cài đặt mặc định cho tài khoản Windows hiện tại (%LOCALAPPDATA%\Programs\CertiLab) và không yêu cầu quyền quản trị viên.
+3. Dữ liệu bài làm, lịch sử và cài đặt cá nhân của bạn được lưu tại %LOCALAPPDATA%\CertiLab. Khi nâng cấp hoặc gỡ cài đặt mặc định, dữ liệu học tập của bạn được giữ nguyên trừ khi bạn chủ động chọn xóa.
+4. CertiLab không tự ý đóng Microsoft Excel, Word hoặc PowerPoint khi đang mở tài liệu chưa lưu.
+5. Phần mềm được cung cấp nguyên trạng ("as is"). Nhà phát hành không chịu trách nhiệm đối với mất mát dữ liệu ngoài phạm vi sử dụng hợp lệ của phần mềm.
+
+[English]
+1. CertiLab is a Microsoft Office Specialist (MOS) practice and exam simulation platform for educational and training use.
+2. By default, CertiLab installs per-user (%LOCALAPPDATA%\Programs\CertiLab) without requiring administrator privileges.
+3. Your exam progress, history, and preferences are stored under %LOCALAPPDATA%\CertiLab. Upgrades and default uninstalls preserve your study data unless you explicitly choose to remove it.
+4. CertiLab never force-closes Microsoft Excel, Word, or PowerPoint with unsaved work.
+5. This software is provided "as is" without warranty of any kind.

@@ -293,14 +293,20 @@ public static class UpdateService
     }
 
     /// <summary>
-    /// Launches MosPractice-Setup.exe in Updater Helper mode (--update-from parentPid expectedVersion)
-    /// so it cleanly closes this Desktop process, swaps files atomically with rollback, and relaunches + verifies version.
+    /// Launches CertiLab-Setup.exe (Inno Setup 6) or legacy MosPractice-Setup.exe in Updater Helper mode
+    /// (--update-from parentPid expectedVersion) so it swaps files safely with rollback and relaunches + verifies version.
     /// </summary>
     public static void LaunchUpdaterHelper(string installerPath, string expectedVersion)
     {
-        var args = installerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? $"--update-from {Environment.ProcessId} {expectedVersion}"
-            : "";
+        var isExe = installerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        var isInno = Path.GetFileName(installerPath).StartsWith("CertiLab-Setup", StringComparison.OrdinalIgnoreCase);
+        string args = "";
+        if (isExe)
+        {
+            args = isInno
+                ? $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=\"{Path.Combine(LogsDir, "inno-update.log")}\" --update-from {Environment.ProcessId} {expectedVersion}"
+                : $"--update-from {Environment.ProcessId} {expectedVersion}";
+        }
         LogUpdate($"Launching updater helper: {installerPath} {args}");
         Process.Start(new ProcessStartInfo { FileName = installerPath, Arguments = args, UseShellExecute = true });
     }

@@ -19,6 +19,19 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
 
+        // Respect language chosen in CertiLab-Setup.exe (install-lang.txt) on launch; user can still switch in Settings.
+        try
+        {
+            var langFile = Path.Combine(AppBrand.DataDir, "install-lang.txt");
+            if (File.Exists(langFile))
+            {
+                var lc = File.ReadAllText(langFile).Trim();
+                if (lc.Equals("en", StringComparison.OrdinalIgnoreCase))
+                    DesktopStrings.IsEnglish = true;
+            }
+        }
+        catch { }
+
         if (args.Any(a => a.Equals("--self-test-api-wake", StringComparison.OrdinalIgnoreCase)))
         {
             Environment.ExitCode = RunApiWakeSelfTest(simulateSlowSeconds: 0);

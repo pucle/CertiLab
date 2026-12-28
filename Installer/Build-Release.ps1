@@ -180,3 +180,38 @@ Remove-Item "$out\_publish", "$out\_desktop", "$out\_setup" -Recurse -Force -Err
 $sha = (Get-FileHash "$out\$zipName" -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$out\$zipName.sha256" -Value "$sha  $zipName" -Encoding ASCII
 Write-Host "XONG: $out\$zipName  (SHA-256: $sha)"
+
+# --- Build bo cai thuong mai Inno Setup 6 (CertiLab-Setup.exe) neu may co ISCC.exe ---
+$iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) {
+    $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+    if ($cmd) { $iscc = $cmd.Source }
+}
+$issFile = Join-Path $PSScriptRoot "CertiLab.iss"
+if ($iscc -and (Test-Path $issFile)) {
+    Write-Host "7/7 Build CertiLab-Setup.exe bang Inno Setup 6 ($iscc)..." -ForegroundColor Cyan
+    $innoStage = Join-Path $out "_inno_stage"
+    if (Test-Path $innoStage) { Remove-Item $innoStage -Recurse -Force }
+    New-Item -ItemType Directory -Force $innoStage | Out-Null
+    Copy-Item "$stu\app\*" $innoStage -Recurse -Force
+    if (Test-Path "$out\MosPractice-Desktop-win-x64\MosPractice.Desktop.exe") {
+        Copy-Item "$out\MosPractice-Desktop-win-x64\MosPractice.Desktop.exe" $innoStage -Force
+    }
+    if (Test-Path "$root\Desktop\MosPractice.Desktop\ui") {
+        Copy-Item "$root\Desktop\MosPractice.Desktop\ui" (Join-Path $innoStage "ui") -Recurse -Force
+    }
+    Set-Content -Path (Join-Path $innoStage "version.txt") -Value $ver -Encoding ASCII
+    & $iscc "/DMyAppVersion=$ver" "/DStageDir=$innoStage" "/DOutputDirPath=$out" $issFile
+    if ($LASTEXITCODE -ne 0) { throw "ISCC.exe build CertiLab-Setup.exe that bai (exit=$LASTEXITCODE)" }
+    Remove-Item $innoStage -Recurse -Force -ErrorAction SilentlyContinue
+    $clSetup = Join-Path $out "CertiLab-Setup.exe"
+    if (Test-Path $clSetup) {
+        $clSha = (Get-FileHash $clSetup -Algorithm SHA256).Hash.ToLower()
+        Set-Content -Path "$clSetup.sha256" -Value "$clSha  CertiLab-Setup.exe" -Encoding ASCII
+        Copy-Item $clSetup (Join-Path $out "MosPractice-Setup.exe") -Force
+        Set-Content -Path (Join-Path $out "MosPractice-Setup.exe.sha256") -Value "$clSha  MosPractice-Setup.exe" -Encoding ASCII
+        Write-Host "[OK] Da tao CertiLab-Setup.exe (SHA-256: $clSha)" -ForegroundColor Green
+    }
+} else {
+    Write-Host "[INFO] Khong tim thay ISCC.exe (Inno Setup 6); giu lai MosPractice-Setup.exe (WinForms)." -ForegroundColor Yellow
+}

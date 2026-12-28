@@ -106,6 +106,9 @@ export function AddinPage({ user, onGoLive }: { user: UserInfo | null; onGoLive:
   }
 
   const href = `${API_BASE}${info?.downloadPath || '/api/addin/download'}`;
+  const primaryHref = manifest?.setupExeUrl || href;
+  const primaryIsExe = Boolean(manifest?.setupExeUrl);
+  const primarySha = primaryIsExe ? (manifest?.setupSha256 || info?.sha256) : info?.sha256;
 
   return (
     <div>
@@ -188,19 +191,29 @@ export function AddinPage({ user, onGoLive }: { user: UserInfo | null; onGoLive:
           <>
             <div className="dl-main">
               <div className="row" style={{ gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-                <a className="btn lg dl-btn" href={href} rel="noopener">
-                  <Icon name="download" size={20} /> Tải MosPractice cho Windows (Word · Excel · PowerPoint)
+                <a className="btn lg dl-btn" href={primaryHref} rel="noopener">
+                  <Icon name="download" size={20} /> {primaryIsExe ? 'Tải CertiLab cho Windows (CertiLab-Setup.exe)' : 'Tải CertiLab cho Windows (Word · Excel · PowerPoint)'}
                 </a>
               </div>
               <div className="muted small" style={{ marginTop: 8 }}>
-                Phiên bản {info.version} · {mb(info.size)} · Windows 10/11 · Office 2016 / 2019 / 2021 / Microsoft 365 · cập nhật {info.updatedAt ? new Date(info.updatedAt).toLocaleDateString('vi-VN') : ''}
+                Phiên bản {info.version} · {mb(info.size)} · Windows 10/11 (64-bit) · Không cần cài .NET · Office 2016 / 2019 / 2021 / Microsoft 365{info.updatedAt ? ` · cập nhật ${new Date(info.updatedAt).toLocaleDateString('vi-VN')}` : ''}
               </div>
             </div>
             <ol className="dl-steps">
-              <li><b>Tải về</b> file <span className="code">MosPractice-Student.zip</span> (nút bên trên).</li>
-              <li><b>Giải nén</b>: chuột phải vào file zip, chọn <i>Extract All</i> (Giải nén tất cả).</li>
-              <li><b>Bấm đúp</b> <span className="code">Install.cmd</span> (chỉ cần chạy 1 lần duy nhất, không cần quyền quản trị). Trình cài sẽ tự tải ứng dụng 3 môn vào máy, tạo <b>shortcut MosPractice ngoài Desktop &amp; Start Menu</b> cho <b>Word / Excel / PowerPoint</b> và gắn tab <b>Practice</b> cho Excel.</li>
-              <li>Từ lần sau chỉ cần bấm đúp shortcut <b>MosPractice</b> trên Desktop (hoặc bấm <b>Mở ngay trong MosPractice</b> trên Web) để luyện thi cả 3 môn ngay lập tức.</li>
+              {primaryIsExe ? (
+                <>
+                  <li><b>Tải về</b> file <span className="code">CertiLab-Setup.exe</span> (một nút duy nhất bên trên).</li>
+                  <li><b>Mở file cài đặt</b>, chọn ngôn ngữ (<i>Tiếng Việt</i> hoặc <i>English</i>), chọn thành phần và bấm <b>Cài đặt</b> (mặc định không cần quyền admin).</li>
+                  <li>Mở <b>CertiLab</b> từ biểu tượng ngoài Desktop hoặc Start Menu để luyện thi cả 3 môn Word, Excel, PowerPoint.</li>
+                </>
+              ) : (
+                <>
+                  <li><b>Tải về</b> file <span className="code">MosPractice-Student.zip</span> (nút bên trên).</li>
+                  <li><b>Giải nén</b>: chuột phải vào file zip, chọn <i>Extract All</i> (Giải nén tất cả).</li>
+                  <li><b>Bấm đúp</b> <span className="code">Install.cmd</span> (chỉ cần chạy 1 lần duy nhất, không cần quyền quản trị).</li>
+                  <li>Từ lần sau chỉ cần bấm đúp shortcut <b>CertiLab</b> trên Desktop để luyện thi cả 3 môn ngay lập tức.</li>
+                </>
+              )}
             </ol>
             <div className="dl-note">
               Gói cài đặt đã được cấu hình sẵn kết nối tới hệ thống lớp học, bạn không cần nhập thêm thông tin máy chủ.
@@ -241,12 +254,12 @@ export function AddinPage({ user, onGoLive }: { user: UserInfo | null; onGoLive:
             <li><b>“Windows protected your PC”</b> khi mở <span className="code">Install.cmd</span>: bấm <i>More info</i> (Thông tin thêm), rồi <i>Run anyway</i> (Vẫn chạy). Chỉ làm vậy với file tải từ chính trang LMS này.</li>
             <li><b>Excel hỏi bật add-in</b> lần đầu: chọn <i>Enable</i> (Bật).</li>
           </ul>
-          {info?.sha256 && (
+          {primarySha && (
             <>
               <p className="muted small" style={{ marginBottom: 4 }}>Mã SHA-256 của file bạn sẽ tải (đối chiếu nếu muốn kiểm tra):</p>
               <div className="hash">
-                <span className="code">{info.sha256}</span>
-                <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(info.sha256 || ''); toast('Đã sao chép mã SHA-256.'); }}>Sao chép</button>
+                <span className="code">{primarySha}</span>
+                <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(primarySha || ''); toast('Đã sao chép mã SHA-256.'); }}>Sao chép</button>
               </div>
             </>
           )}
