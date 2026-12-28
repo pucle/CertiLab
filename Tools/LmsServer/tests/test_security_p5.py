@@ -39,6 +39,8 @@ def p5_app():
     os.environ["ENABLE_LIVE_GAME"] = "true"
     os.environ["RATE_LIMIT_AUTH_FAIL_PER_MIN"] = "5"
     os.environ["RATE_LIMIT_PIN_FAIL_PER_MIN"] = "6"
+    # Blocker #5: distinct client IPs are simulated via the trusted proxy header, never X-Forwarded-For.
+    os.environ["CLIENT_IP_HEADER"] = "cf-connecting-ip"
 
     import db as db_mod
     db_mod._DB_SINGLETON = None
@@ -163,7 +165,7 @@ def test_rate_limit_blocks_bruteforce_and_allows_40_students_same_ip(p5_app):
     for _ in range(8):
         r = c.post(
             "/api/lms/auth/login",
-            headers={"X-Forwarded-For": attacker_ip},
+            headers={"CF-Connecting-IP": attacker_ip},
             json={"username": "victim_user", "password": "wrong_password"},
         )
         statuses.append(r.status_code)
@@ -174,7 +176,7 @@ def test_rate_limit_blocks_bruteforce_and_allows_40_students_same_ip(p5_app):
     for i in range(9):
         r = c.post(
             "/api/live/rooms/join",
-            headers={"X-Forwarded-For": attacker_ip},
+            headers={"CF-Connecting-IP": attacker_ip},
             json={"pin": f"99990{i}", "nickname": "scanner"},
         )
         pin_statuses.append(r.status_code)
@@ -205,12 +207,12 @@ def test_rate_limit_blocks_bruteforce_and_allows_40_students_same_ip(p5_app):
 
     def student_flow(idx: int) -> tuple[int, str]:
         uname = f"lab40_stu_{idx:02d}"
-        ip_hdr = {"X-Forwarded-For": classroom_ip}
+        ip_hdr = {"CF-Connecting-IP": classroom_ip}
         lg = c.post("/api/lms/auth/login", headers=ip_hdr, json={"username": uname, "password": "LabPass123!"})
         if lg.status_code != 200:
             return lg.status_code, f"login:{lg.text}"
         tok = lg.json()["token"]
-        ah = {"Authorization": f"Bearer {tok}", "X-Forwarded-For": classroom_ip}
+        ah = {"Authorization": f"Bearer {tok}", "CF-Connecting-IP": classroom_ip}
 
         jn = c.post("/api/live/rooms/join", headers=ip_hdr, json={"pin": valid_pin, "nickname": f"HS_{idx:02d}"})
         if jn.status_code != 200:

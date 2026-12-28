@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+
+from security_utils import extract_client_ip
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -135,8 +137,7 @@ def api_create_room(req: CreateRoomIn, user: dict = Depends(require_user)):
 
 @router.post("/api/live/rooms/join")
 async def api_join_room(req: JoinRoomIn, request: Request):
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    client_ip = forwarded or (request.client.host if request.client else "unknown")
+    client_ip = extract_client_ip(request)
     joined = join_room_by_pin(
         pin=req.pin,
         nickname=req.nickname,

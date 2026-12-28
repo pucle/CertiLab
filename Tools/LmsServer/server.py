@@ -33,7 +33,7 @@ from db import get_db
 from grader_bridge import regrade_submission_detailed
 from migrate import upgrade
 from mos_objectives import seed_mos_objectives
-from security_utils import ClassroomRateLimiter, sanitize_for_log
+from security_utils import ClassroomRateLimiter, extract_client_ip, sanitize_for_log
 from storage import get_storage
 
 DATA = Path(os.environ.get("LMS_DATA", "data"))
@@ -109,7 +109,7 @@ async def _observability_and_rate_limit(request: Request, call_next):
     path = request.url.path
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     request.state.request_id = req_id
-    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
+    ip = extract_client_ip(request)
 
     if path not in ("/health", "/healthz", "/readyz") and request.method != "OPTIONS":
         allowed, retry_after, reason = _rate_limiter.check_before_request(ip, path)

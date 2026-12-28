@@ -5,9 +5,10 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -42,23 +43,66 @@ def _parse_iso(s: str) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-class PinRateLimiter:
-    """Sliding-window rate limiter against PIN guessing."""
+PIN_LIMITER_MAX_KEYS = 4096
 
-    def __init__(self, max_failures: int = 8, window_sec: int = 60):
+
+class PinRateLimiter:
+    """Sliding-window rate limiter against PIN guessing (bounded LRU, never wiped wholesale)."""
+
+    def __init__(self, max_failures: int = 8, window_sec: int = 60, max_keys: int = PIN_LIMITER_MAX_KEYS):
         self.max_failures = max_failures
         self.window_sec = window_sec
-        self._failures: dict[str, list[float]] = defaultdict(list)
+        self.max_keys = max(16, int(max_keys))
+        self._failures: "OrderedDict[str, list[float]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def _alive(self, arr: list[float], now: float) -> list[float]:
+        return [t for t in arr if now - t < self.window_sec]
 
     def check(self, key: str) -> None:
         now = time.monotonic()
-        arr = [t for t in self._failures[key] if now - t < self.window_sec]
-        self._failures[key] = arr
-        if len(arr) >= self.max_failures:
+        with self._lock:
+            arr = self._failures.get(key)
+            if arr is None:
+                return
+            arr = self._alive(arr, now)
+            if not arr:
+                self._failures.pop(key, None)
+                return
+            self._failures[key] = arr
+            self._failures.move_to_end(key)
+            blocked = len(arr) >= self.max_failures
+        if blocked:
             raise HTTPException(429, f"Thử sai mã PIN quá {self.max_failures} lần. Vui lòng đợi {self.window_sec} giây.")
 
     def record_failure(self, key: str) -> None:
-        self._failures[key].append(time.monotonic())
+        now = time.monotonic()
+        with self._lock:
+            arr = self._failures.get(key)
+            if arr is None:
+                self._failures[key] = [now]
+                if len(self._failures) > self.max_keys:
+                    self._enforce_cap(now, keep=key)
+            else:
+                arr.append(now)
+                self._failures.move_to_end(key)
+
+    def _enforce_cap(self, now: float, keep: str) -> None:
+        target = int(self.max_keys * 0.9)
+        for k in list(self._failures.keys()):
+            if len(self._failures) <= target:
+                return
+            if k == keep:
+                continue
+            arr = self._alive(self._failures[k], now)
+            if len(arr) < self.max_failures:
+                del self._failures[k]
+            else:
+                self._failures[k] = arr
+        while len(self._failures) > self.max_keys:
+            k, v = self._failures.popitem(last=False)
+            if k == keep:
+                self._failures[k] = v
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)

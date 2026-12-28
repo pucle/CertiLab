@@ -171,6 +171,7 @@ jobs:
             tests/test_contracts_p3.py \
             tests/test_security_p5.py \
             tests/test_blocker4_ownerless.py \
+            tests/test_blocker5_proxy_ratelimit.py \
             test_phase2_auth.py \
             test_phase4_attempts.py \
             test_phase5_teacher.py \

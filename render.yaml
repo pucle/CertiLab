@@ -35,6 +35,8 @@ services:
         value: "true"
       - key: ENABLE_LIVE_GAME
         value: "true"
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
 
 databases:
   - name: excelpractice-db

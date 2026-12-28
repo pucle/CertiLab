@@ -7,14 +7,72 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
+import logging
 import os
 import re
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from typing import Any
+
+_sec_log = logging.getLogger("mospractice.security")
+_LAST_WARN_AT: dict[str, float] = {}
+_WARN_INTERVAL_SEC = 60.0
+
+# Upper bound on distinct client keys tracked per rate-limit bucket (memory bound; never wiped wholesale).
+MAX_TRACKED_IPS = 4096
+
+
+def _warn_throttled(reason: str, msg: str, *args: Any) -> None:
+    now = time.monotonic()
+    last = _LAST_WARN_AT.get(reason)
+    if last is not None and (now - last) < _WARN_INTERVAL_SEC:
+        return
+    _LAST_WARN_AT[reason] = now
+    _sec_log.warning(msg, *args)
+
+
+def _is_render() -> bool:
+    return os.environ.get("RENDER", "").strip().lower() in ("1", "true", "yes")
+
+
+def extract_client_ip(request: Any) -> str:
+    """Return the client key used for rate limiting.
+
+    - CLIENT_IP_HEADER set (e.g. ``cf-connecting-ip`` on Render): accept it only when the header occurs
+      exactly once and holds exactly one valid IPv4/IPv6 address. Otherwise warn and use the socket peer.
+    - No CLIENT_IP_HEADER: always use the socket peer. On Render this is logged as a misconfiguration.
+    - X-Forwarded-For is NEVER trusted (clients can append arbitrary values to it).
+    """
+    client = getattr(request, "client", None)
+    peer = client.host if client is not None and getattr(client, "host", None) else "unknown"
+    hdr_name = os.environ.get("CLIENT_IP_HEADER", "").strip().lower()
+
+    if hdr_name:
+        values = request.headers.getlist(hdr_name)
+        if len(values) == 1:
+            raw = (values[0] or "").strip()
+            if raw and "," not in raw:
+                try:
+                    return str(ipaddress.ip_address(raw))
+                except ValueError:
+                    pass
+        _warn_throttled(
+            f"bad:{hdr_name}",
+            "missing_or_invalid_client_ip_header header=%s occurrences=%d render=%s; using socket peer, X-Forwarded-For ignored",
+            hdr_name, len(values), _is_render(),
+        )
+        return peer
+
+    if _is_render():
+        _warn_throttled(
+            "render_no_header",
+            "RENDER=true without CLIENT_IP_HEADER (client_ip_header unset); using socket peer, X-Forwarded-For ignored",
+        )
+    return peer
 
 _SENSITIVE_KEY_TOKENS = (
     "password",
@@ -62,11 +120,12 @@ class ClassroomRateLimiter:
       so 40 legitimate students joining a valid room PIN simultaneously from 1 IP incur 0 failure weight.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_tracked: int = MAX_TRACKED_IPS) -> None:
         self._lock = threading.Lock()
-        self._general: dict[str, deque[float]] = {}
-        self._auth_fail: dict[str, deque[float]] = {}
-        self._pin_fail: dict[str, deque[float]] = {}
+        self._max_tracked = max(16, int(max_tracked))
+        self._general: OrderedDict[str, deque[float]] = OrderedDict()
+        self._auth_fail: OrderedDict[str, deque[float]] = OrderedDict()
+        self._pin_fail: OrderedDict[str, deque[float]] = OrderedDict()
 
     @staticmethod
     def _limit(env_name: str, default_val: int, floor: int = 3) -> int:
@@ -81,13 +140,36 @@ class ClassroomRateLimiter:
         while dq and dq[0] < cutoff:
             dq.popleft()
 
-    def _evict_if_huge(self, store: dict[str, deque[float]], now: float) -> None:
-        if len(store) > 2000:
-            stale = [k for k, dq in store.items() if not dq or (now - dq[-1]) > 60.0]
-            for k in stale:
-                store.pop(k, None)
-            if len(store) > 2000:
-                store.clear()
+    def _touch(self, store: "OrderedDict[str, deque[float]]", key: str, now: float, limit: int) -> deque[float]:
+        """Get-or-create a key as most-recently-used, keeping the store bounded without ever clearing it."""
+        dq = store.get(key)
+        if dq is None:
+            dq = deque()
+            store[key] = dq
+            if len(store) > self._max_tracked:
+                self._enforce_cap(store, now, limit, keep=key)
+        else:
+            store.move_to_end(key)
+        return dq
+
+    def _enforce_cap(self, store: "OrderedDict[str, deque[float]]", now: float, limit: int, keep: str) -> None:
+        # Evict down to 90% of the cap in one pass (amortised cost). Order of preference:
+        # 1) expired/empty entries, 2) oldest entries that are NOT currently blocked.
+        target = int(self._max_tracked * 0.9)
+        for k in list(store.keys()):
+            if len(store) <= target:
+                return
+            if k == keep:
+                continue
+            dq = store[k]
+            self._prune(dq, now)
+            if not dq or len(dq) < limit:
+                del store[k]
+        # Only blocked keys remain over the cap: drop the oldest ones to stay memory-bounded.
+        while len(store) > self._max_tracked:
+            k, _ = store.popitem(last=False)
+            if k == keep:
+                store[k] = deque()
 
     def is_auth_path(self, path: str) -> bool:
         return path in (
@@ -104,7 +186,6 @@ class ClassroomRateLimiter:
         """Return (allowed, retry_after_sec, reason)."""
         now = time.monotonic()
         with self._lock:
-            self._evict_if_huge(self._general, now)
             if self.is_auth_path(path):
                 dq_a = self._auth_fail.get(ip)
                 if dq_a is not None:
@@ -118,9 +199,10 @@ class ClassroomRateLimiter:
                     if len(dq_p) >= self._limit("RATE_LIMIT_PIN_FAIL_PER_MIN", 15, floor=3):
                         return False, 30, "Nhập sai mã PIN quá nhiều lần. Vui lòng đợi 30 giây rồi thử lại."
 
-            dq = self._general.setdefault(ip, deque())
+            general_limit = self._limit("RATE_LIMIT_PER_MIN", 600, floor=30)
+            dq = self._touch(self._general, ip, now, general_limit)
             self._prune(dq, now)
-            if len(dq) >= self._limit("RATE_LIMIT_PER_MIN", 600, floor=30):
+            if len(dq) >= general_limit:
                 return False, 10, "Bạn thao tác quá nhanh. Vui lòng đợi vài giây rồi thử lại."
             dq.append(now)
             return True, 0, ""
@@ -132,13 +214,13 @@ class ClassroomRateLimiter:
         now = time.monotonic()
         with self._lock:
             if self.is_auth_path(path) and status_code in (400, 401, 403):
-                self._evict_if_huge(self._auth_fail, now)
-                dq = self._auth_fail.setdefault(ip, deque())
+                lim = self._limit("RATE_LIMIT_AUTH_FAIL_PER_MIN", 15, floor=3)
+                dq = self._touch(self._auth_fail, ip, now, lim)
                 self._prune(dq, now)
                 dq.append(now)
             elif self.is_pin_path(path) and status_code in (400, 403, 404):
-                self._evict_if_huge(self._pin_fail, now)
-                dq = self._pin_fail.setdefault(ip, deque())
+                lim = self._limit("RATE_LIMIT_PIN_FAIL_PER_MIN", 15, floor=3)
+                dq = self._touch(self._pin_fail, ip, now, lim)
                 self._prune(dq, now)
                 dq.append(now)
 
