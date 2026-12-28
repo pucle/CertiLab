@@ -148,33 +148,62 @@ def _idem_hash(user_id: str, route: str, raw_key: str) -> str:
     return h
 
 
-def lookup_idempotency(db, user_id: str, route: str, raw_key: str | None) -> dict[str, Any] | None:
+def lookup_idempotency(
+    db,
+    user_id: str,
+    route: str,
+    raw_key: str | None,
+    *,
+    strict: bool = False,
+) -> dict[str, Any] | None:
     if not raw_key or not raw_key.strip():
         return None
     kh = _idem_hash(user_id, route, raw_key)
+    if strict:
+        row = db.fetchone("SELECT status_code, response_json FROM idempotency_keys WHERE key_hash = ?", (kh,))
+        return json.loads(row["response_json"]) if row else None
     try:
         row = db.fetchone("SELECT status_code, response_json FROM idempotency_keys WHERE key_hash = ?", (kh,))
         if row:
             return json.loads(row["response_json"])
     except Exception:
+        if hasattr(db, "rollback"):
+            try:
+                db.rollback()
+            except Exception:
+                pass
         return None
     return None
 
 
-def save_idempotency(db, user_id: str, route: str, raw_key: str | None, payload: dict[str, Any], status_code: int = 200) -> None:
+def save_idempotency(
+    db,
+    user_id: str,
+    route: str,
+    raw_key: str | None,
+    payload: dict[str, Any],
+    status_code: int = 200,
+    *,
+    strict: bool = False,
+) -> None:
     if not raw_key or not raw_key.strip():
         return
     kh = _idem_hash(user_id, route, raw_key)
     now = datetime.now(timezone.utc).isoformat()
+    sql = (
+        "INSERT INTO idempotency_keys(key_hash, user_id, route, status_code, response_json, created_at) "
+        "VALUES(?,?,?,?,?,?) ON CONFLICT (key_hash) DO NOTHING"
+    )
+    params = (kh, user_id, route, int(status_code), json.dumps(payload, ensure_ascii=False), now)
+    if strict:
+        db.execute(sql, params)
+        return
     try:
-        existing = db.fetchone("SELECT key_hash FROM idempotency_keys WHERE key_hash = ?", (kh,))
-        if existing:
-            return
-        db.execute(
-            "INSERT INTO idempotency_keys(key_hash, user_id, route, status_code, response_json, created_at) VALUES(?,?,?,?,?,?)",
-            (kh, user_id, route, int(status_code), json.dumps(payload, ensure_ascii=False), now),
-        )
+        db.execute(sql, params)
         db.commit()
     except Exception:
-        # Concurrent insert race on primary key is harmless (first writer wins)
-        pass
+        if hasattr(db, "rollback"):
+            try:
+                db.rollback()
+            except Exception:
+                pass

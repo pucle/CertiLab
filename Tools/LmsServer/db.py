@@ -1,4 +1,5 @@
 """Database abstraction supporting SQLite (local/dev) and Neon PostgreSQL (pooled + cold-start retry)."""
+from contextlib import contextmanager
 import logging
 import os
 import sqlite3
@@ -23,6 +24,56 @@ def _is_transient_pg_error(exc: Exception) -> bool:
     return any(tok in msg for tok in ("terminating connection", "server closed the connection", "connection is closed", "endpoint is disabled", "compute is waking"))
 
 
+class _DbTx:
+    """Single-connection atomic transaction handle supporting SQLite and PostgreSQL (pooled or direct)."""
+
+    def __init__(self, backend: str, conn: Any):
+        self.backend = backend
+        self._conn = conn
+
+    def _sql(self, query: str) -> str:
+        if self.backend == "postgres":
+            return query.replace("?", "%s")
+        return query
+
+    def execute(self, query: str, params: Iterable[Any] = ()):
+        cur = self._conn.cursor()
+        cur.execute(self._sql(query), tuple(params))
+        return cur
+
+    def fetchone(self, query: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
+        cur = self._conn.cursor()
+        try:
+            cur.execute(self._sql(query), tuple(params))
+            row = cur.fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            if self.backend == "postgres":
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+
+    def fetchall(self, query: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
+        cur = self._conn.cursor()
+        try:
+            cur.execute(self._sql(query), tuple(params))
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            if self.backend == "postgres":
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+
+    def commit(self) -> None:
+        # Commit is intentionally deferred to the outer `with db.transaction():` exit
+        pass
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+
 class DbConn:
     """Thread-safe wrapper normalizing SQLite and psycopg3 (pooled or direct) connections."""
 
@@ -33,13 +84,14 @@ class DbConn:
         self._pool = pool
         self._sqlite_path = sqlite_path
         self._lock = threading.RLock()
+        self._in_tx = False
 
     def _sql(self, query: str) -> str:
         if self.backend == "postgres":
             return query.replace("?", "%s")
         return query
 
-    def _execute_pooled(self, sql: str, args: tuple[Any, ...], fetch: str = "none"):
+    def _execute_pooled(self, sql: str, args: tuple[Any, ...], fetch: str = "none") -> tuple[Any, int]:
         """Execute against psycopg_pool with Neon cold-start retry (0.3s, 0.8s, 1.5s)."""
         waits = (0.3, 0.8, 1.5)
         last_exc: Exception | None = None
@@ -48,6 +100,7 @@ class DbConn:
                 with self._pool.connection() as conn:
                     with conn.cursor() as cur:
                         cur.execute(sql, args)
+                        rc = int(cur.rowcount if cur.rowcount is not None else 0)
                         if fetch == "one":
                             row = cur.fetchone()
                             res = dict(row) if row is not None else None
@@ -56,7 +109,7 @@ class DbConn:
                         else:
                             res = None
                     conn.commit()
-                    return res
+                    return res, rc
             except Exception as exc:
                 last_exc = exc
                 if attempt < len(waits) and _is_transient_pg_error(exc):
@@ -70,9 +123,13 @@ class DbConn:
         sql = self._sql(query)
         args = tuple(params)
         if self._pool is not None:
-            # Return a lightweight cursor-like object backed by pooled execution
-            rows = self._execute_pooled(sql, args, fetch="all" if sql.lstrip().upper().startswith(("SELECT", "SHOW", "WITH")) else "none")
-            return _PooledResult(rows or [])
+            # Return a lightweight cursor-like object backed by pooled execution (including real .rowcount)
+            rows, rc = self._execute_pooled(
+                sql,
+                args,
+                fetch="all" if sql.lstrip().upper().startswith(("SELECT", "SHOW", "WITH")) else "none",
+            )
+            return _PooledResult(rows or [], rowcount=rc)
 
         with self._lock:
             waits = (0.3, 0.8, 1.5)
@@ -86,7 +143,7 @@ class DbConn:
                     if self.backend != "postgres" or attempt >= len(waits):
                         raise
                     safe_read = sql.lstrip().upper().startswith(("SELECT", "SHOW", "WITH"))
-                    if state == "25P02" and safe_read:
+                    if state == "25P02" and (safe_read or not self._in_tx):
                         self.conn.rollback()
                         continue
                     if self._reconnect and (_is_transient_pg_error(exc) or bool(getattr(self.conn, "closed", False))):
@@ -102,7 +159,8 @@ class DbConn:
 
     def fetchone(self, query: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
         if self._pool is not None:
-            return self._execute_pooled(self._sql(query), tuple(params), fetch="one")
+            res, _ = self._execute_pooled(self._sql(query), tuple(params), fetch="one")
+            return res
         with self._lock:
             cur = self.execute(query, params)
             row = cur.fetchone()
@@ -110,10 +168,52 @@ class DbConn:
 
     def fetchall(self, query: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
         if self._pool is not None:
-            return self._execute_pooled(self._sql(query), tuple(params), fetch="all")
+            res, _ = self._execute_pooled(self._sql(query), tuple(params), fetch="all")
+            return res
         with self._lock:
             cur = self.execute(query, params)
             return [dict(r) for r in cur.fetchall()]
+
+    @contextmanager
+    def transaction(self):
+        """Run a multi-statement unit of work atomically on a single connection with automatic COMMIT/ROLLBACK."""
+        if self._pool is not None:
+            with self._pool.connection() as conn:
+                try:
+                    yield _DbTx(self.backend, conn)
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    raise
+            return
+
+        with self._lock:
+            if self.backend == "sqlite":
+                if getattr(self.conn, "in_transaction", False):
+                    self.conn.commit()
+                self.conn.execute("BEGIN IMMEDIATE")
+            elif self.backend == "postgres":
+                try:
+                    # 3 == PQTRANS_INERROR: clear stale aborted transaction before starting a new atomic unit
+                    if getattr(getattr(self.conn, "info", None), "transaction_status", 0) == 3:
+                        self.conn.rollback()
+                except Exception:
+                    pass
+            self._in_tx = True
+            try:
+                yield _DbTx(self.backend, self.conn)
+                self.conn.commit()
+            except Exception:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                self._in_tx = False
 
     def executescript(self, script: str):
         if self._pool is not None:
@@ -138,6 +238,13 @@ class DbConn:
         with self._lock:
             self.conn.commit()
 
+    def rollback(self):
+        if self._pool is not None:
+            return
+        with self._lock:
+            if self.conn is not None:
+                self.conn.rollback()
+
     def get_db_size_bytes(self) -> int:
         if self.backend == "postgres":
             row = self.fetchone("SELECT pg_database_size(current_database()) AS sz")
@@ -160,10 +267,11 @@ class DbConn:
 
 
 class _PooledResult:
-    """Minimal cursor shim for legacy callers doing db.execute(...).fetchone() / iteration."""
+    """Minimal cursor shim for legacy callers doing db.execute(...).fetchone() / iteration / .rowcount."""
 
-    def __init__(self, rows: list[dict[str, Any]]):
+    def __init__(self, rows: list[dict[str, Any]], rowcount: int = 0):
         self._rows = rows
+        self.rowcount = int(rowcount if rowcount is not None else 0)
 
     def fetchone(self):
         return self._rows[0] if self._rows else None
@@ -205,6 +313,7 @@ def create_connection(data_dir: Path | None = None, database_url: str | None = N
                     max_idle=180,
                     max_lifetime=1800,
                     timeout=25,
+                    open=True,
                     kwargs={
                         "row_factory": dict_row,
                         "prepare_threshold": None,

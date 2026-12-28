@@ -126,9 +126,23 @@ jobs:
         run: npm audit --audit-level=moderate
 
   backend-gate:
-    name: Backend Contract, Auth, RBAC & Integration Tests (Local SQLite)
+    name: Backend Contract, Auth, RBAC & Postgres/SQLite Integration Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: certilab_ci_test_only
+          POSTGRES_DB: certilab_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -140,6 +154,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r Tools/LmsServer/requirements.txt pytest pip-audit
+      - name: Run Blocker #1 Atomic Transaction & Concurrency Suite (Real PostgreSQL 17, Pool ON & OFF)
+        working-directory: Tools/LmsServer
+        env:
+          TEST_POSTGRES_URL: "postgresql://postgres:certilab_ci_test_only@127.0.0.1:5432/certilab_test"
+          STORAGE_BACKEND: "local"
+        run: |
+          pytest -v --tb=short tests/test_blocker1_pg_tx.py
       - name: Run Backend Contract & Verified Integration Suite (Local SQLite)
         working-directory: Tools/LmsServer
         env:

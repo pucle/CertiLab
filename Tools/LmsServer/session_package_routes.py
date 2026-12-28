@@ -422,107 +422,138 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
     db = _db()
     uid = _uid(user)
     idem_key = request.headers.get("Idempotency-Key")
-    cached = lookup_idempotency(db, uid, f"/api/sessions/{attempt_id}/sync-result", idem_key)
-    if cached is not None:
-        return {**cached, "idempotent": True}
+    route_key = f"/api/sessions/{attempt_id}/sync-result"
 
-    row = db.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,))
-    if not row:
-        raise HTTPException(404, "Không tìm thấy phiên làm bài.")
-    if str(row["user_id"]) != uid and user.get("role") != "admin":
-        raise HTTPException(403, "Không có quyền nộp bài cho phiên của người khác.")
+    with db.transaction() as tx:
+        cached = lookup_idempotency(tx, uid, route_key, idem_key, strict=True)
+        if cached is not None:
+            return {**cached, "idempotent": True}
 
-    # Idempotency guard: never double-count duplicate submissions
-    if str(row["status"]) == "submitted":
-        return {
-            "ok": True,
-            "idempotent": True,
-            "attemptId": attempt_id,
-            "score1000": int(row["score_1000"] or 0),
-            "passed": bool(row["passed"]),
-        }
+        row = tx.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,))
+        if not row:
+            raise HTTPException(404, "Không tìm thấy phiên làm bài.")
+        if str(row["user_id"]) != uid and user.get("role") != "admin":
+            raise HTTPException(403, "Không có quyền nộp bài cho phiên của người khác.")
 
-    now = _now_iso()
-    pass_mark = int(row["pass_threshold"] or 700)
-    passed = 1 if body.score1000 >= pass_mark else 0
-    app_norm = str(row["app"] or "excel")
+        # Idempotency guard: never double-count duplicate submissions
+        if str(row["status"]) == "submitted":
+            return {
+                "ok": True,
+                "idempotent": True,
+                "attemptId": attempt_id,
+                "score1000": int(row["score_1000"] or 0),
+                "passed": bool(row["passed"]),
+            }
 
-    try:
-        st_cur = json.loads(row["state_json"] or "{}")
-    except Exception:
-        st_cur = {}
-    st_cur["reportTasks"] = [t.model_dump() for t in body.tasks]
-    st_cur["lastSyncAt"] = now
-    # Preserve optional crash-recovery metadata sent by resilient Desktop clients (Prompt 6)
-    extra_meta = getattr(body, "model_extra", None) or {}
-    if extra_meta.get("recoveredAfterCrash"):
-        st_cur["recoveredAfterCrash"] = True
-        st_cur["recoveryCount"] = int(extra_meta.get("recoveryCount") or 1)
+        now = _now_iso()
+        pass_mark = int(row["pass_threshold"] or 700)
+        passed = 1 if body.score1000 >= pass_mark else 0
+        app_norm = str(row["app"] or "excel")
 
-    # Atomic state transition prevents TOCTOU duplicate task_results under concurrent retries
-    cur = db.execute(
-        """UPDATE attempts
-           SET status = 'submitted', score_1000 = ?, passed = ?,
-               earned_points = ?, max_points = ?, elapsed_seconds = ?,
-               state_json = ?, updated_at = ?, submitted_at = ?
-           WHERE id = ? AND status != 'submitted'""",
-        (body.score1000, passed, body.earnedPoints, max(1.0, body.maxPoints), max(0, body.elapsedSeconds), json.dumps(st_cur, ensure_ascii=False), now, now, attempt_id),
-    )
-    if getattr(cur, "rowcount", 1) == 0:
-        latest = db.fetchone("SELECT score_1000, passed FROM attempts WHERE id = ?", (attempt_id,)) or row
-        return {
-            "ok": True,
-            "idempotent": True,
-            "attemptId": attempt_id,
-            "score1000": int(latest["score_1000"] or 0),
-            "passed": bool(latest["passed"]),
-        }
+        try:
+            st_cur = json.loads(row["state_json"] or "{}")
+        except Exception:
+            st_cur = {}
+        st_cur["reportTasks"] = [t.model_dump() for t in body.tasks]
+        st_cur["lastSyncAt"] = now
+        # Preserve optional crash-recovery metadata sent by resilient Desktop clients (Prompt 6)
+        extra_meta = getattr(body, "model_extra", None) or {}
+        if extra_meta.get("recoveredAfterCrash"):
+            st_cur["recoveredAfterCrash"] = True
+            st_cur["recoveryCount"] = int(extra_meta.get("recoveryCount") or 1)
 
-    for t in body.tasks:
-        tr_id = "tr_" + uuid.uuid4().hex[:12]
-        obj_id = (t.objectiveId or "").strip().upper()
-        db.execute(
-            """INSERT INTO task_results(
-                   id, attempt_id, user_id, app, exam_id, project_id, task_id,
-                   objective_id, earned_points, max_points, passed, active_seconds,
-                   submit_count, used_hint, checks_json, created_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '[]', ?)""",
-            (tr_id, attempt_id, uid, app_norm, str(row["exam_id"] or ""), t.projectId, t.taskId, obj_id, t.earned, max(0.01, t.maxPoints), 1 if t.passed else 0, max(0, t.activeSeconds), now),
+        # Conditional atomic state transition prevents TOCTOU duplicate task_results under concurrent retries
+        cur = tx.execute(
+            """UPDATE attempts
+               SET status = 'submitted', score_1000 = ?, passed = ?,
+                   earned_points = ?, max_points = ?, elapsed_seconds = ?,
+                   state_json = ?, updated_at = ?, submitted_at = ?
+               WHERE id = ? AND status != 'submitted'""",
+            (
+                body.score1000,
+                passed,
+                body.earnedPoints,
+                max(1.0, body.maxPoints),
+                max(0, body.elapsedSeconds),
+                json.dumps(st_cur, ensure_ascii=False),
+                now,
+                now,
+                attempt_id,
+            ),
         )
-        if obj_id:
-            existing_m = db.fetchone(
-                "SELECT task_count, passed_count, total_earned, total_max, weighted_mastery FROM user_objective_mastery WHERE user_id = ? AND app = ? AND objective_id = ?",
-                (uid, app_norm, obj_id),
+        if cur.rowcount == 0:
+            latest = tx.fetchone("SELECT score_1000, passed FROM attempts WHERE id = ?", (attempt_id,)) or row
+            return {
+                "ok": True,
+                "idempotent": True,
+                "attemptId": attempt_id,
+                "score1000": int(latest["score_1000"] or 0),
+                "passed": bool(latest["passed"]),
+            }
+
+        for t in body.tasks:
+            tr_id = "tr_" + uuid.uuid4().hex[:12]
+            obj_id = (t.objectiveId or "").strip().upper()
+            tx.execute(
+                """INSERT INTO task_results(
+                       id, attempt_id, user_id, app, exam_id, project_id, task_id,
+                       objective_id, earned_points, max_points, passed, active_seconds,
+                       submit_count, used_hint, checks_json, created_at
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '[]', ?)""",
+                (
+                    tr_id,
+                    attempt_id,
+                    uid,
+                    app_norm,
+                    str(row["exam_id"] or ""),
+                    t.projectId,
+                    t.taskId,
+                    obj_id,
+                    t.earned,
+                    max(0.01, t.maxPoints),
+                    1 if t.passed else 0,
+                    max(0, t.activeSeconds),
+                    now,
+                ),
             )
-            if existing_m:
-                tc = int(existing_m["task_count"] or 0) + 1
-                pc = int(existing_m["passed_count"] or 0) + (1 if t.passed else 0)
-                te = float(existing_m["total_earned"] or 0) + float(t.earned)
-                tm = float(existing_m["total_max"] or 0) + max(0.01, float(t.maxPoints))
-                wm = round(pc * 100.0 / max(1, tc), 1)
-                db.execute(
-                    """UPDATE user_objective_mastery
-                       SET task_count = ?, passed_count = ?, total_earned = ?, total_max = ?, weighted_mastery = ?, last_practiced_at = ?
-                       WHERE user_id = ? AND app = ? AND objective_id = ?""",
-                    (tc, pc, te, tm, wm, now, uid, app_norm, obj_id),
-                )
-            else:
-                db.execute(
-                    """INSERT INTO user_objective_mastery(user_id, app, objective_id, task_count, passed_count, total_earned, total_max, weighted_mastery, avg_seconds, last_practiced_at)
-                       VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
-                    (uid, app_norm, obj_id, 1 if t.passed else 0, float(t.earned), max(0.01, float(t.maxPoints)), 100.0 if t.passed else 0.0, float(max(0, t.activeSeconds)), now),
+            if obj_id:
+                p_inc = 1 if t.passed else 0
+                e_inc = float(t.earned)
+                m_inc = max(0.01, float(t.maxPoints))
+                tx.execute(
+                    """INSERT INTO user_objective_mastery(
+                           user_id, app, objective_id, task_count, passed_count,
+                           total_earned, total_max, weighted_mastery, avg_seconds, last_practiced_at
+                       ) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (user_id, app, objective_id) DO UPDATE SET
+                           task_count = user_objective_mastery.task_count + 1,
+                           passed_count = user_objective_mastery.passed_count + excluded.passed_count,
+                           total_earned = user_objective_mastery.total_earned + excluded.total_earned,
+                           total_max = user_objective_mastery.total_max + excluded.total_max,
+                           weighted_mastery = ROUND((user_objective_mastery.passed_count + excluded.passed_count) * 100.0 / (user_objective_mastery.task_count + 1), 1),
+                           last_practiced_at = excluded.last_practiced_at""",
+                    (
+                        uid,
+                        app_norm,
+                        obj_id,
+                        p_inc,
+                        e_inc,
+                        m_inc,
+                        100.0 if t.passed else 0.0,
+                        float(max(0, t.activeSeconds)),
+                        now,
+                    ),
                 )
 
-    db.commit()
-    resp = {
-        "ok": True,
-        "idempotent": False,
-        "attemptId": attempt_id,
-        "score1000": body.score1000,
-        "passed": bool(passed),
-    }
-    save_idempotency(db, uid, f"/api/sessions/{attempt_id}/sync-result", idem_key, resp)
-    return resp
+        resp = {
+            "ok": True,
+            "idempotent": False,
+            "attemptId": attempt_id,
+            "score1000": body.score1000,
+            "passed": bool(passed),
+        }
+        save_idempotency(tx, uid, route_key, idem_key, resp, strict=True)
+        return resp
 
 
 @router.get("/api/sessions/{attempt_id}/report")
