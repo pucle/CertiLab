@@ -64,7 +64,8 @@ internal static class ExamSessionController
         int activeTab,
         ISet<string> doneTasks,
         ISet<string> flaggedTasks,
-        ISet<string> skippedTasks)
+        ISet<string> skippedTasks,
+        bool isSubmitting = false)
     {
         var subj = SubjectTheme.GetSubject(appKind);
         int projCount = exam?.Projects.Count ?? 0;
@@ -130,6 +131,7 @@ internal static class ExamSessionController
             isFlagged,
             isDone,
             isSkipped,
+            isSubmitting,
             tabs
         };
     }

@@ -181,7 +181,7 @@
       <div class="clock" id="clockLbl">00:00:00</div>
       <div class="top-right">
         <button class="icon-btn" onclick="send('reset')">Làm lại</button>
-        <button class="btn-submit" onclick="send('submit')">Nộp bài</button>
+        <button class="btn-submit" id="btnSubmit" onclick="send('submit')">Nộp bài</button>
         <div class="menu-wrap">
           <button class="icon-btn" id="btnMore" title="Tùy chọn khác" onclick="toggleMore(event)">⋯</button>
         </div>
@@ -275,6 +275,11 @@
       if (!s.hintOpen) document.getElementById('hintBox').classList.remove('show');
 
       const isTesting = String(s.mode || '').toLowerCase() === 'testing';
+      const btnSub = document.getElementById('btnSubmit');
+      if (btnSub) {
+        btnSub.disabled = !!s.isSubmitting;
+        btnSub.textContent = s.isSubmitting ? 'Đang nộp...' : 'Nộp bài';
+      }
       document.getElementById('btnCheck').style.display = isTesting ? 'none' : 'inline-flex';
       document.getElementById('btnHint').style.display = isTesting ? 'none' : 'inline-flex';
       document.getElementById('btnSolution').style.display = isTesting ? 'none' : 'inline-flex';

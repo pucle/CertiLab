@@ -229,9 +229,6 @@ def list_mos_objectives(app: str | None = Query(default=None)):
 def start_attempt(body: StartAttemptBody, request: Request, user: dict = Depends(require_user)):
     db = _db()
     idem_key = request.headers.get("Idempotency-Key")
-    cached = lookup_idempotency(db, user["id"], "/api/attempts/start", idem_key)
-    if cached is not None:
-        return cached
     app = body.app.strip().lower()
     if app not in ("excel", "word", "powerpoint"):
         raise HTTPException(400, "Môn không hợp lệ (excel | word | powerpoint)")
@@ -239,35 +236,54 @@ def start_attempt(body: StartAttemptBody, request: Request, user: dict = Depends
     if mode not in ("training", "testing", "assignment", "practice", "exam", "live"):
         raise HTTPException(400, "Chế độ thi không hợp lệ")
 
-    aid = "att_" + uuid.uuid4().hex[:14]
-    now = _now_iso()
-    state = {"taskIds": body.taskIds, "flaggedTasks": [], "skippedTasks": []}
-    db.execute(
-        """INSERT INTO attempts(
-               id, user_id, app, exam_id, exam_title, assignment_id, class_id,
-               mode, status, current_project_idx, current_task_idx,
-               score_1000, pass_threshold, passed, earned_points, max_points,
-               elapsed_seconds, state_json, source_attempt_id, started_at, updated_at, submitted_at
-           ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', 0, 0, 0, ?, 0, 0, 0, 0, ?, ?, ?, ?, '')""",
-        (
-            aid, user["id"], app, body.examId, body.examTitle or body.examId,
-            body.assignmentId, body.classId, mode, int(body.passThreshold),
-            json.dumps(state, ensure_ascii=False), body.sourceAttemptId, now, now,
-        ),
-    )
-    db.commit()
-    resp = {
-        "attemptId": aid,
-        "app": app,
-        "examId": body.examId,
-        "mode": mode,
-        "status": "in_progress",
-        "passThreshold": int(body.passThreshold),
-        "taskIds": body.taskIds,
-        "startedAt": now,
-    }
-    save_idempotency(db, user["id"], "/api/attempts/start", idem_key, resp)
-    return resp
+    def _start_tx(tx: DbConn) -> dict[str, Any]:
+        cached = lookup_idempotency(tx, user["id"], "/api/attempts/start", idem_key, strict=True)
+        if cached is not None:
+            return cached
+
+        aid = "att_" + uuid.uuid4().hex[:14]
+        now = _now_iso()
+        resp = {
+            "attemptId": aid,
+            "app": app,
+            "examId": body.examId,
+            "mode": mode,
+            "status": "in_progress",
+            "passThreshold": int(body.passThreshold),
+            "taskIds": body.taskIds,
+            "startedAt": now,
+        }
+
+        if idem_key and idem_key.strip():
+            from security_utils import _idem_hash
+            kh = _idem_hash(user["id"], "/api/attempts/start", idem_key)
+            cur = tx.execute(
+                """INSERT INTO idempotency_keys(key_hash, user_id, route, status_code, response_json, created_at)
+                   VALUES(?,?,?,?,?,?) ON CONFLICT (key_hash) DO NOTHING""",
+                (kh, user["id"], "/api/attempts/start", 200, json.dumps(resp, ensure_ascii=False), now),
+            )
+            if cur.rowcount == 0:
+                winner = lookup_idempotency(tx, user["id"], "/api/attempts/start", idem_key, strict=True)
+                if winner is not None:
+                    return winner
+
+        state = {"taskIds": body.taskIds, "flaggedTasks": [], "skippedTasks": []}
+        tx.execute(
+            """INSERT INTO attempts(
+                   id, user_id, app, exam_id, exam_title, assignment_id, class_id,
+                   mode, status, current_project_idx, current_task_idx,
+                   score_1000, pass_threshold, passed, earned_points, max_points,
+                   elapsed_seconds, state_json, source_attempt_id, started_at, updated_at, submitted_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', 0, 0, 0, ?, 0, 0, 0, 0, ?, ?, ?, ?, '')""",
+            (
+                aid, user["id"], app, body.examId, body.examTitle or body.examId,
+                body.assignmentId, body.classId, mode, int(body.passThreshold),
+                json.dumps(state, ensure_ascii=False), body.sourceAttemptId, now, now,
+            ),
+        )
+        return resp
+
+    return db.run_in_transaction(_start_tx)
 
 
 @router.get("/api/attempts/saved")

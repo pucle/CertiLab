@@ -458,3 +458,38 @@ def test_finish_attempt_atomic_rollback_and_no_archive_overwrite(pg_env, monkeyp
     assert r_dup1.status_code == 200 and r_dup2.status_code == 200
     assert put_counter["n"] == 1, f"Duplicate /finish called put_jsonl_gz again ({put_counter['n']})"
     assert archive_file.read_bytes() == b"WINNER_ARCHIVE_SENTINEL_BYTES", "Winner archive file was overwritten!"
+
+
+def test_concurrent_start_attempt_same_idempotency_key_creates_single_row(pg_env):
+    """Commit 4 (#9): Concurrent POST /api/attempts/start with same Idempotency-Key must create 1 row & return same attemptId."""
+    import threading
+    import server
+    from fastapi.testclient import TestClient
+
+    db, _, hdr = pg_env
+    barrier = threading.Barrier(4)
+    idem_headers = {**hdr, "Idempotency-Key": f"start-race-same-key-{db._pool is not None}"}
+
+    def _fire_start(_i: int):
+        with TestClient(server.app, raise_server_exceptions=False) as c:
+            barrier.wait(timeout=10)
+            r = c.post(
+                "/api/attempts/start",
+                json={"app": "excel", "examId": "mo210-race-start", "examTitle": "Race Start", "mode": "testing"},
+                headers=idem_headers,
+            )
+            return r.status_code, r.json()
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = list(ex.map(_fire_start, range(4)))
+
+    assert all(code == 200 for code, _ in results), f"Concurrent /start failed: {results}"
+    attempt_ids = {body["attemptId"] for _, body in results}
+    assert len(attempt_ids) == 1, f"Duplicate /start created multiple attemptIds: {attempt_ids}"
+
+    cnt = db.fetchone(
+        "SELECT COUNT(*) AS c FROM attempts WHERE user_id = ? AND exam_id = ?",
+        ("u_b1", "mo210-race-start"),
+    )
+    assert int(cnt["c"]) == 1, f"Expected 1 attempts row in DB, got {cnt['c']}"
+

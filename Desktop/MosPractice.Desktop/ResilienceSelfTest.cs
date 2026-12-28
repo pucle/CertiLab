@@ -17,7 +17,7 @@ namespace MosPractice.Desktop;
 /// </summary>
 internal static class ResilienceSelfTest
 {
-    public static int RunAll() => RunAllAsync().GetAwaiter().GetResult();
+    public static int RunAll() => Task.Run(RunAllAsync).GetAwaiter().GetResult();
 
     private static async Task<int> RunAllAsync()
     {
@@ -946,6 +946,200 @@ internal static class ResilienceSelfTest
                     && items4xx.All(x => x.Status == "needs_attention")
                     && autoRetryPosts == 0,
                     $"q=({r403.QueuedOffline},{r404.QueuedOffline},{r422.QueuedOffline}) count={items4xx.Count} statuses={string.Join(",", items4xx.Select(x => x.Status))} autoRetries={autoRetryPosts}");
+
+                // -----------------------------------------------------------------
+                // COMMIT 4 REPRODUCTION SUITE (#7 Double-Submit / Fault Re-enable / Close While Waiting):
+                // - C4.1: Double-clicking "Nộp bài" (or click + timer 00:00 race) disables button while in-flight,
+                //         posts at most ONCE, and appends at most ONE history.jsonl record.
+                // - C4.2: If submission throws an exception or fails, the Submit button MUST be re-enabled.
+                // - C4.3: Closing the app/form while waiting on a slow server cancels the wait without
+                //         ObjectDisposedException AND keeps the student's work in PendingQueue OR Recovery!
+                // -----------------------------------------------------------------
+                var c4AppData = Path.Combine(tmp, "c4_appdata");
+                var c4Queue = Path.Combine(c4AppData, "CertiLab", "pending-sync.jsonl");
+                var c4RecDir = Path.Combine(tmp, "c4_recovery");
+                Directory.CreateDirectory(Path.GetDirectoryName(c4Queue)!);
+                ExamLibrary.LocalAppDataRootOverride = c4AppData;
+                ExamLibrary.ResetMigrationCacheForTesting();
+                AppBrand.ResetMigrationCacheForTesting();
+                ApiClient.PendingQueuePathOverride = c4Queue;
+                AutoSnapshotManager.RootDirOverrideForTest = c4RecDir;
+                try
+                {
+                    var c4Starter = Path.Combine(tmp, "c4_p1.xlsx");
+                    WorkbookBuilder.Build(WorkbookSpec.FromJson("""{"sheets":[{"name":"Sales","blocks":[{"at":"A1","rows":[["Val"],[150]]}]}]}"""), c4Starter);
+                    var c4ExamJson = """
+                    {
+                      "id": "c4-submit-race",
+                      "title": "Commit 4 Submit Guard Exam",
+                      "app": "excel",
+                      "durationMinutes": 50,
+                      "passingScore": 700,
+                      "projects": [
+                        {
+                          "id": "p1",
+                          "title": "Project 1",
+                          "template": "p1.xlsx",
+                          "tasks": [
+                            {
+                              "id": "t1",
+                              "text": "Set Sales!A2 to 150",
+                              "checks": [{ "type": "cellValue", "sheet": "Sales", "cell": "A2", "expected": "150", "points": 5 }]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """;
+                    var c4PkgFile = Path.Combine(tmp, "c4_session.mospractice");
+                    using (var z = System.IO.Compression.ZipFile.Open(c4PkgFile, System.IO.Compression.ZipArchiveMode.Create))
+                    {
+                        using (var sw = new StreamWriter(z.CreateEntry("exam.json").Open(), new UTF8Encoding(false)))
+                            sw.Write(c4ExamJson);
+                        using (var sw = new StreamWriter(z.CreateEntry("manifest.json").Open(), new UTF8Encoding(false)))
+                            sw.Write("""{"attemptId":"att_c4_double","mode":"testing","app":"excel"}""");
+                        using (var e1 = z.CreateEntry("p1.xlsx").Open())
+                        using (var f1 = File.OpenRead(c4Starter)) f1.CopyTo(e1);
+                    }
+
+                    // C4.1: Double-submit race + button disabled while in-flight
+                    int c4DoublePosts = 0;
+                    var c4EnteredTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var c4ReleaseTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using var c4SlowOkHandler = new AsyncTestHttpHandler(async req =>
+                    {
+                        if ((req.RequestUri?.AbsolutePath ?? "") == "/health")
+                            return new HttpResponseMessage(HttpStatusCode.OK)
+                            { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                        Interlocked.Increment(ref c4DoublePosts);
+                        c4EnteredTcs.TrySetResult();
+                        await c4ReleaseTcs.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+                    });
+                    using var c4SlowOkClient = new ApiClient(c4SlowOkHandler);
+
+                    bool disabledWhileInFlight;
+                    var prevSyncCtx = SynchronizationContext.Current;
+                    using (var fDouble = new BottomExamBarForm(null, "testing", "excel", false, "off", new System.Drawing.Size(1366, 768)))
+                    {
+                        SynchronizationContext.SetSynchronizationContext(null);
+                        try
+                        {
+                            fDouble.SuppressOfficeLaunchForSelfTest = true;
+                            fDouble.SuppressReportDialogForSelfTest = true;
+                            fDouble.ApiClientOverrideForTest = c4SlowOkClient;
+                            var pkg = MosPackageLoader.Load(c4PkgFile, "testing");
+                            fDouble.LoadExamPackage(pkg with { AttemptId = "att_c4_double", Mode = "testing" });
+                            fDouble.SetTestAuthForTest(new SavedAuthSession
+                            {
+                                ServerUrl = mockBase,
+                                Token = "tok_c4",
+                                UserId = "user_c4",
+                                DisplayName = "HS C4"
+                            });
+
+                            var sub1 = fDouble.TriggerFinalSubmitForTestAsync();
+                            var sub2 = fDouble.TriggerFinalSubmitForTestAsync();
+                            await Task.WhenAny(c4EnteredTcs.Task, Task.Delay(1000)).ConfigureAwait(false);
+                            disabledWhileInFlight = !fDouble.IsSubmitEnabledForTest;
+                            c4ReleaseTcs.TrySetResult();
+                            await Task.WhenAll(sub1, sub2).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                        }
+                        finally { SynchronizationContext.SetSynchronizationContext(prevSyncCtx); }
+                    }
+                    var c4HistPath = Path.Combine(c4AppData, "CertiLab", "history.jsonl");
+                    int c4HistLines = File.Exists(c4HistPath)
+                        ? File.ReadAllLines(c4HistPath).Count(l => !string.IsNullOrWhiteSpace(l))
+                        : 0;
+                    Assert("C4.1 Double-submit disables Submit button while in-flight, sends 1 HTTP POST & writes 1 history entry",
+                        disabledWhileInFlight && c4DoublePosts == 1 && c4HistLines == 1,
+                        $"disabledInFlight={disabledWhileInFlight} posts={c4DoublePosts} histLines={c4HistLines}");
+
+                    // C4.2: Exception during submission MUST NOT crash UI with unhandled exception AND MUST re-enable Submit button
+                    bool reenabledAfterFault = false;
+                    bool noUnhandledFault = false;
+                    using (var fFault = new BottomExamBarForm(null, "testing", "excel", false, "off", new System.Drawing.Size(1366, 768)))
+                    {
+                        fFault.SuppressOfficeLaunchForSelfTest = true;
+                        fFault.SuppressReportDialogForSelfTest = true;
+                        var pkg = MosPackageLoader.Load(c4PkgFile, "testing");
+                        fFault.LoadExamPackage(pkg with { AttemptId = "att_c4_fault", Mode = "testing" });
+                        fFault.BeforeFinalEvalFaultForTest = () => throw new InvalidOperationException("Simulated grading/IO fault");
+                        try
+                        {
+                            await fFault.TriggerFinalSubmitForTestAsync();
+                            noUnhandledFault = true;
+                        }
+                        catch
+                        {
+                            noUnhandledFault = false;
+                        }
+                        reenabledAfterFault = fFault.IsSubmitEnabledForTest;
+                    }
+                    Assert("C4.2 Exception during submission is handled without unhandled UI crash and re-enables Submit button",
+                        noUnhandledFault && reenabledAfterFault,
+                        $"noUnhandled={noUnhandledFault} submitEnabled={reenabledAfterFault}");
+
+                    // C4.3: Closing form while waiting on slow server (cold wake) -> cancels wait promptly, no ObjectDisposedException & work preserved in Queue OR Recovery!
+                    var c4WakeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using var c4HangingWakeHandler = new AsyncTestHttpHandler(async (req, ct) =>
+                    {
+                        c4WakeEntered.TrySetResult();
+                        await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                    });
+                    using var c4HangingClient = new ApiClient(c4HangingWakeHandler)
+                    {
+                        PerAttemptTimeout = TimeSpan.FromSeconds(2),
+                        RetryDelay = TimeSpan.FromMilliseconds(100),
+                        MaxWakeDuration = TimeSpan.FromSeconds(2)
+                    };
+
+                    bool reportAttemptedAfterClose = false;
+                    bool settledPromptlyOnClose = false;
+                    bool preservedInQueueOrRecovery = false;
+                    Task inFlightSubmit;
+                    using (var fClose = new BottomExamBarForm(null, "testing", "excel", false, "off", new System.Drawing.Size(1366, 768)))
+                    {
+                        SynchronizationContext.SetSynchronizationContext(null);
+                        fClose.SuppressOfficeLaunchForSelfTest = true;
+                        fClose.SuppressReportDialogForSelfTest = true;
+                        fClose.OnReportDialogAttemptedForTest = () => reportAttemptedAfterClose = true;
+                        fClose.ApiClientOverrideForTest = c4HangingClient;
+                        var pkg = MosPackageLoader.Load(c4PkgFile, "testing");
+                        fClose.LoadExamPackage(pkg with { AttemptId = "att_c4_close_mid_wait", Mode = "testing" });
+                        fClose.SetTestAuthForTest(new SavedAuthSession
+                        {
+                            ServerUrl = "https://mock-cold-wake-c4.local",
+                            Token = "tok_c4",
+                            UserId = "user_c4",
+                            DisplayName = "HS C4"
+                        });
+                        fClose.TriggerAutoSnapshotForTest(); // Student has active recovery snapshot
+
+                        inFlightSubmit = fClose.TriggerFinalSubmitForTestAsync();
+                        await Task.WhenAny(c4WakeEntered.Task, Task.Delay(600)).ConfigureAwait(false);
+                        fClose.SimulateFormClosingForTest();
+                    }
+                    var completed = await Task.WhenAny(inFlightSubmit, Task.Delay(600)).ConfigureAwait(false);
+                    settledPromptlyOnClose = completed == inFlightSubmit;
+                    if (settledPromptlyOnClose)
+                        await inFlightSubmit.ConfigureAwait(false);
+
+                    int queuedCount = ApiClient.GetPendingItems("user_c4").Count(x => x.AttemptId == "att_c4_close_mid_wait");
+                    bool hasRec = new AutoSnapshotManager(c4RecDir).TryFindLatestValid("user_c4").HasValue;
+                    preservedInQueueOrRecovery = queuedCount >= 1 || hasRec;
+
+                    Assert("C4.3 Closing app while awaiting server cancels wait promptly, skips report dialog on disposed form, and preserves submission in Queue or Recovery",
+                        settledPromptlyOnClose && !reportAttemptedAfterClose && preservedInQueueOrRecovery && queuedCount >= 1,
+                        $"settledPromptly={settledPromptlyOnClose} reportAfterClose={reportAttemptedAfterClose} queued={queuedCount} hasRec={hasRec}");
+                }
+                finally
+                {
+                    AutoSnapshotManager.RootDirOverrideForTest = null;
+                }
             }
             finally
             {
@@ -1013,9 +1207,14 @@ internal static class ResilienceSelfTest
             => Task.FromResult(responder(request));
     }
 
-    private sealed class AsyncTestHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    private sealed class AsyncTestHttpHandler : HttpMessageHandler
     {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+        public AsyncTestHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder)
+            => _responder = (req, _) => responder(req);
+        public AsyncTestHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
+            => _responder = responder;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => responder(request);
+            => _responder(request, cancellationToken);
     }
 }

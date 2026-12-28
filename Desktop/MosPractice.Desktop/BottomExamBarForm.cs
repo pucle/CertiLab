@@ -85,6 +85,14 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     public bool ReturnToHomeRequested { get; private set; }
     internal bool SuppressOfficeLaunchForSelfTest { get; set; }
+    internal bool SuppressReportDialogForSelfTest { get; set; }
+    internal Action? OnReportDialogAttemptedForTest { get; set; }
+    internal ApiClient? ApiClientOverrideForTest { get; set; }
+    internal Action? BeforeFinalEvalFaultForTest { get; set; }
+    internal bool IsSubmitEnabledForTest => _btnSubmitProject.Enabled;
+    private int _finalSubmitInFlight;
+    private CancellationTokenSource? _submitCts;
+    private bool _closingOrDisposed;
     internal Exam? CurrentExamForTest => _exam;
     internal int CurrentProjIdxForTest => _projIdx;
     internal int RemainingSecForTest => _remainingSec;
@@ -241,20 +249,27 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             }
         };
         EventHandler onProcessExit = (_, _) => EmergencyReleaseDock();
-        FormClosing += (_, _) =>
-        {
-            _clock.Stop();
-            _dockBridge.StopSync();
-            _dockDebounce.Stop();
-            SaveSessionProgress();
-            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
-            AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
-            EmergencyReleaseDock();
-            _dockBridge.Dispose();
-            if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
-            _office.Dispose();
-        };
+        FormClosing += (_, _) => HandleFormClosingCleanup(onProcessExit);
         AppDomain.CurrentDomain.ProcessExit += onProcessExit;
+    }
+
+    internal void SimulateFormClosingForTest() => HandleFormClosingCleanup(null);
+
+    private void HandleFormClosingCleanup(EventHandler? onProcessExit)
+    {
+        _closingOrDisposed = true;
+        try { _submitCts?.Cancel(); } catch { }
+        _clock.Stop();
+        _dockBridge.StopSync();
+        _dockDebounce.Stop();
+        SaveSessionProgress();
+        SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+        if (onProcessExit != null)
+            AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
+        EmergencyReleaseDock();
+        _dockBridge.Dispose();
+        if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
+        _office.Dispose();
     }
 
     public void SetLegacyWinFormsChromeVisible(bool visible)
@@ -269,7 +284,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     public object BuildDockStatePayload() => ExamSessionController.BuildDockStatePayload(
         _appKind, _isDark, _mode, _lblClock.Text, _lblInlineFeedback.Text, _hintOpen,
-        _exam, _projIdx, _activeTab, _doneTasks, _flaggedTasks, _skippedTasks);
+        _exam, _projIdx, _activeTab, _doneTasks, _flaggedTasks, _skippedTasks,
+        isSubmitting: Volatile.Read(ref _finalSubmitInFlight) != 0);
 
     private void PushDockStateToWebView() => _dockBridge.PushState();
 
@@ -1562,6 +1578,10 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _remainingSec = remainingSec;
     }
 
+    internal void SetTestAuthForTest(SavedAuthSession auth) => _auth = auth;
+
+    internal Task TriggerFinalSubmitForTestAsync() => ShowFinalReport1000CoreAsync();
+
     internal void SubmitCurrentProjectHeadlessForTest()
     {
         if (_exam == null) return;
@@ -1791,93 +1811,164 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         PushDockStateToWebView();
     }
 
-    private async void ShowFinalReport1000()
+    private void SetSubmitButtonEnabledSafe(bool enabled)
+    {
+        if (_closingOrDisposed || IsDisposed || Disposing || _btnSubmitProject == null || _btnSubmitProject.IsDisposed)
+            return;
+        if (IsHandleCreated && InvokeRequired)
+        {
+            try { BeginInvoke(() => { if (!_closingOrDisposed && !IsDisposed && !_btnSubmitProject.IsDisposed) _btnSubmitProject.Enabled = enabled; }); }
+            catch { }
+            return;
+        }
+        _btnSubmitProject.Enabled = enabled;
+    }
+
+    private void SetInlineFeedbackSafe(string text)
+    {
+        if (_closingOrDisposed || IsDisposed || Disposing || _lblInlineFeedback == null || _lblInlineFeedback.IsDisposed)
+            return;
+        if (IsHandleCreated && InvokeRequired)
+        {
+            try { BeginInvoke(() => { if (!_closingOrDisposed && !IsDisposed && !_lblInlineFeedback.IsDisposed) _lblInlineFeedback.Text = text; }); }
+            catch { }
+            return;
+        }
+        _lblInlineFeedback.Text = text;
+    }
+
+    private async void ShowFinalReport1000() => await ShowFinalReport1000CoreAsync();
+
+    private async Task ShowFinalReport1000CoreAsync()
     {
         if (_exam == null) return;
-        var eval = ExamGradingWorkflow.EvaluateAllProjects(
-            _exam, _appKind, _mode, _activeAttemptId, _elapsedSec,
-            _submittedProjectSnapshots, _projectWorkFiles, _flaggedTasks, _doneTasks);
+        if (Interlocked.CompareExchange(ref _finalSubmitInFlight, 1, 0) != 0)
+            return;
 
-        string syncNote = "Đã lưu kết quả trên máy (chế độ cục bộ).";
-        string webReportUrl = "";
-        ApiResponse? syncResp = null;
-        if (!string.IsNullOrWhiteSpace(_activeAttemptId))
-        {
-            try
-            {
-                syncResp = await SecureAuthStore.SyncResultDetailedAsync(
-                    _auth,
-                    _activeAttemptId,
-                    new
-                    {
-                        score1000 = eval.Score1000,
-                        earnedPoints = eval.Earned,
-                        maxPoints = eval.Max,
-                        elapsedSeconds = _elapsedSec,
-                        recoveredAfterCrash = _recoveredAfterCrash,
-                        recoveryCount = _recoveryCount,
-                        tasks = eval.TaskPayload
-                    },
-                    examTitle: _exam.Title,
-                    score1000: eval.Score1000);
-                if (syncResp.Ok)
-                {
-                    syncNote = "✓ Đã gửi kết quả lên LMS.";
-                    webReportUrl = $"{AppBrand.ResolveWebBaseUrl()}/ket-qua/{Uri.EscapeDataString(_activeAttemptId)}";
-                }
-                else if (syncResp.QueuedOffline)
-                {
-                    syncNote = syncResp.StatusCode == 401
-                        ? "🔑 Cần đăng nhập lại — bài đã lưu an toàn trong hàng đợi, sẽ xác minh chủ tài khoản trên Trang chủ."
-                        : (syncResp.StatusCode >= 400 && syncResp.StatusCode < 500 && syncResp.StatusCode != 408 && syncResp.StatusCode != 429)
-                            ? $"⚠ Cần xử lý ({syncResp.Error ?? $"HTTP {syncResp.StatusCode}"}) — bài đã được giữ trong hàng đợi."
-                            : "⏳ Chờ gửi — đã lưu an toàn vào hàng đợi trên máy, sẽ tự đồng bộ khi có mạng.";
-                }
-                else
-                {
-                    syncNote = $"⚠ Lỗi đồng bộ ({syncResp.Error ?? "không rõ"}) — bản khôi phục vẫn được giữ an toàn.";
-                }
-            }
-            catch (Exception ex)
-            {
-                syncNote = $"⚠ Lỗi đồng bộ ({ex.Message}) — bản khôi phục vẫn được giữ an toàn.";
-            }
-        }
+        using var localCts = new CancellationTokenSource();
+        _submitCts = localCts;
+        SetSubmitButtonEnabledSafe(false);
+        PushDockStateToWebView();
 
-        // Persist local history.jsonl into unified AppBrand.DataDir so CertiLabWebHomeForm always sees it
-        var histPath = Path.Combine(AppBrand.DataDir, "history.jsonl");
-        ExamGradingWorkflow.AppendLocalHistory(histPath, _appKind, _exam, _mode, eval.Score1000, eval.Passed, _elapsedSec);
-        if (ClearRecoveryIfSafe(_snapshotMgr, CurrentRecoveryKey(), _activeAttemptId, syncResp))
-        {
-            ExamSessionController.ClearSavedSession(_sessionPath);
-        }
-
-        // Assignment mode: export submission .zip (snapshot + result.json)
-        if (_mode == "assignment")
-        {
-            ExamGradingWorkflow.ExportAssignmentZip(_appKind, _exam, eval.Score1000, eval.Passed, _elapsedSec, eval.TaskPayload, _submittedProjectSnapshots);
-        }
-
-        eval.ReportData.SyncNote = syncNote;
-        eval.ReportData.WebReportUrl = webReportUrl;
-
-        string? reportAction = null;
         try
         {
-            using var webDlg = new CertiLabWebReportForm(eval.ReportData, _isDark);
-            if (webDlg.ShowDialog(this) == DialogResult.OK)
-                reportAction = webDlg.RequestedAction;
+            BeforeFinalEvalFaultForTest?.Invoke();
+            var eval = ExamGradingWorkflow.EvaluateAllProjects(
+                _exam, _appKind, _mode, _activeAttemptId, _elapsedSec,
+                _submittedProjectSnapshots, _projectWorkFiles, _flaggedTasks, _doneTasks);
+
+            string syncNote = "Đã lưu kết quả trên máy (chế độ cục bộ).";
+            string webReportUrl = "";
+            ApiResponse? syncResp = null;
+            if (!string.IsNullOrWhiteSpace(_activeAttemptId))
+            {
+                try
+                {
+                    syncResp = await SecureAuthStore.SyncResultDetailedAsync(
+                        _auth,
+                        _activeAttemptId,
+                        new
+                        {
+                            score1000 = eval.Score1000,
+                            earnedPoints = eval.Earned,
+                            maxPoints = eval.Max,
+                            elapsedSeconds = _elapsedSec,
+                            recoveredAfterCrash = _recoveredAfterCrash,
+                            recoveryCount = _recoveryCount,
+                            tasks = eval.TaskPayload
+                        },
+                        examTitle: _exam.Title,
+                        score1000: eval.Score1000,
+                        clientOverride: ApiClientOverrideForTest,
+                        ct: localCts.Token).ConfigureAwait(false);
+                    if (syncResp.Ok)
+                    {
+                        syncNote = "✓ Đã gửi kết quả lên LMS.";
+                        webReportUrl = $"{AppBrand.ResolveWebBaseUrl()}/ket-qua/{Uri.EscapeDataString(_activeAttemptId)}";
+                    }
+                    else if (syncResp.QueuedOffline)
+                    {
+                        syncNote = syncResp.StatusCode == 401
+                            ? "🔑 Cần đăng nhập lại — bài đã lưu an toàn trong hàng đợi, sẽ xác minh chủ tài khoản trên Trang chủ."
+                            : (syncResp.StatusCode >= 400 && syncResp.StatusCode < 500 && syncResp.StatusCode != 408 && syncResp.StatusCode != 429)
+                                ? $"⚠ Cần xử lý ({syncResp.Error ?? $"HTTP {syncResp.StatusCode}"}) — bài đã được giữ trong hàng đợi."
+                                : "⏳ Chờ gửi — đã lưu an toàn vào hàng đợi trên máy, sẽ tự đồng bộ khi có mạng.";
+                    }
+                    else
+                    {
+                        syncNote = $"⚠ Lỗi đồng bộ ({syncResp.Error ?? "không rõ"}) — bản khôi phục vẫn được giữ an toàn.";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    syncNote = $"⚠ Lỗi đồng bộ ({ex.Message}) — bản khôi phục vẫn được giữ an toàn.";
+                }
+            }
+
+            // Persist local history.jsonl into unified AppBrand.DataDir so CertiLabWebHomeForm always sees it
+            var histPath = Path.Combine(AppBrand.DataDir, "history.jsonl");
+            ExamGradingWorkflow.AppendLocalHistory(histPath, _appKind, _exam, _mode, eval.Score1000, eval.Passed, _elapsedSec);
+            if (ClearRecoveryIfSafe(_snapshotMgr, CurrentRecoveryKey(), _activeAttemptId, syncResp))
+            {
+                ExamSessionController.ClearSavedSession(_sessionPath);
+            }
+
+            // Assignment mode: export submission .zip (snapshot + result.json)
+            if (_mode == "assignment")
+            {
+                ExamGradingWorkflow.ExportAssignmentZip(_appKind, _exam, eval.Score1000, eval.Passed, _elapsedSec, eval.TaskPayload, _submittedProjectSnapshots);
+            }
+
+            eval.ReportData.SyncNote = syncNote;
+            eval.ReportData.WebReportUrl = webReportUrl;
+
+            // Never attempt to show a modal dialog owned by a closing/disposed form (prevents ObjectDisposedException)
+            if (_closingOrDisposed || IsDisposed || Disposing)
+                return;
+
+            string? reportAction = null;
+            OnReportDialogAttemptedForTest?.Invoke();
+            if (!SuppressReportDialogForSelfTest)
+            {
+                void ShowReportDialogOnUi()
+                {
+                    if (_closingOrDisposed || IsDisposed || Disposing) return;
+                    try
+                    {
+                        using var webDlg = new CertiLabWebReportForm(eval.ReportData, _isDark);
+                        if (webDlg.ShowDialog(this) == DialogResult.OK)
+                            reportAction = webDlg.RequestedAction;
+                    }
+                    catch
+                    {
+                        if (_closingOrDisposed || IsDisposed || Disposing) return;
+                        using var dlg = new AttemptReportForm(eval.ReportData, _isDark);
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                            reportAction = dlg.RequestedAction;
+                    }
+                }
+                if (IsHandleCreated && InvokeRequired)
+                    Invoke(ShowReportDialogOnUi);
+                else
+                    ShowReportDialogOnUi();
+            }
+            if (reportAction == "retry-all" && !_closingOrDisposed && !IsDisposed)
+            {
+                if (!string.IsNullOrWhiteSpace(_currentExamPath) && File.Exists(_currentExamPath))
+                    LoadExam(_currentExamPath);
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            using var dlg = new AttemptReportForm(eval.ReportData, _isDark);
-            if (dlg.ShowDialog(this) == DialogResult.OK)
-                reportAction = dlg.RequestedAction;
+            SetInlineFeedbackSafe($"⚠ Lỗi khi nộp bài: {ex.Message} — hãy thử bấm Nộp bài lại.");
         }
-        if (reportAction == "retry-all")
+        finally
         {
-            if (!string.IsNullOrWhiteSpace(_currentExamPath) && File.Exists(_currentExamPath))
-                LoadExam(_currentExamPath);
+            if (ReferenceEquals(_submitCts, localCts))
+                _submitCts = null;
+            Interlocked.Exchange(ref _finalSubmitInFlight, 0);
+            SetSubmitButtonEnabledSafe(true);
+            PushDockStateToWebView();
         }
     }
 

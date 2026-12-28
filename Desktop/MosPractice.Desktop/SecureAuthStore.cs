@@ -276,7 +276,9 @@ public static class SecureAuthStore
         string attemptId,
         object payload,
         string examTitle = "",
-        int score1000 = 0)
+        int score1000 = 0,
+        ExamEngine.ApiClient? clientOverride = null,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(attemptId))
             return new ExamEngine.ApiResponse(false, 0, "", "Thiếu mã lượt làm bài (attemptId).");
@@ -324,13 +326,15 @@ public static class SecureAuthStore
         }
 
         var idemKey = $"sync:{resolvedUserId}:{attemptId}";
-        return await ExamEngine.ApiClient.Shared.PostJsonAsync(
+        var client = clientOverride ?? ExamEngine.ApiClient.Shared;
+        return await client.PostJsonAsync(
             baseUrl,
             path,
             payload,
             bearerToken: session.Token,
             idempotencyKey: idemKey,
             queueOnFailure: true,
+            ct: ct,
             userId: resolvedUserId,
             attemptId: attemptId,
             examTitle: examTitle,
