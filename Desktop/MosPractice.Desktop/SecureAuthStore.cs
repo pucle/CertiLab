@@ -203,8 +203,8 @@ public static class SecureAuthStore
         string examTitle = "",
         int score1000 = 0)
     {
-        if (!session.IsSignedIn || string.IsNullOrWhiteSpace(attemptId))
-            return new ExamEngine.ApiResponse(false, 0, "", "Chưa đăng nhập hoặc thiếu mã lượt làm.");
+        if (!session.IsSignedIn || string.IsNullOrWhiteSpace(session.UserId) || string.IsNullOrWhiteSpace(attemptId))
+            return new ExamEngine.ApiResponse(false, 0, "", "Chưa đăng nhập hợp lệ hoặc thiếu mã lượt làm.");
         var path = $"/api/sessions/{Uri.EscapeDataString(attemptId)}/sync-result";
         var idemKey = $"sync:{session.UserId}:{attemptId}";
         return await ExamEngine.ApiClient.Shared.PostJsonAsync(

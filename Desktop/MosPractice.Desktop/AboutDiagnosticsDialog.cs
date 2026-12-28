@@ -72,6 +72,9 @@ public sealed class AboutDiagnosticsDialog : Form
         sb.AppendLine($"Nhật ký cập nhật    : {UpdateService.UpdateLogPath}");
         sb.AppendLine($"Hệ điều hành        : {Environment.OSVersion} ({(Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit")})");
         sb.AppendLine($"Máy chủ LMS         : {_serverUrl}");
+        int unclaimed = ExamEngine.ApiClient.GetUnclaimedSyncResultCount();
+        if (unclaimed > 0)
+            sb.AppendLine($"Bài chờ chưa gắn chủ: {unclaimed} mục (cách ly an toàn — bấm 'Kiểm tra & nhận lại' khi đăng nhập)");
         return sb.ToString();
     }
 
@@ -177,7 +180,45 @@ public sealed class AboutDiagnosticsDialog : Form
         };
         btnClose.Click += (_, _) => Close();
 
-        btnBar.Controls.AddRange(new Control[] { btnCopy, btnLogs, btnCheck, btnClose });
+        var controls = new List<Control> { btnCopy, btnLogs, btnCheck };
+        if (ExamEngine.ApiClient.GetUnclaimedSyncResultCount() > 0)
+        {
+            var btnClaim = new Button
+            {
+                Text = "Kiểm tra & nhận lại",
+                AutoSize = true,
+                Height = 34,
+                Padding = new Padding(10, 0, 10, 0),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            btnClaim.Click += async (_, _) =>
+            {
+                var auth = SecureAuthStore.Load();
+                if (!auth.IsSignedIn || string.IsNullOrWhiteSpace(auth.UserId))
+                {
+                    MessageBox.Show(this, "Vui lòng đăng nhập tài khoản của bạn trước khi kiểm tra & nhận lại bài.", "CertiLab", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                btnClaim.Enabled = false;
+                try
+                {
+                    var r = await ExamEngine.ApiClient.Shared.ClaimUnclaimedSyncResultsAsync(auth.Token, auth.UserId);
+                    _txtInfo.Text = BuildDiagnosticText();
+                    MessageBox.Show(this,
+                        $"Đã nhận và đồng bộ {r.Sent} bài thuộc tài khoản của bạn.\nCòn {r.Remaining} bài không thuộc tài khoản này được giữ cách ly an toàn.",
+                        "CertiLab — Kiểm tra & nhận lại",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                finally { btnClaim.Enabled = ExamEngine.ApiClient.GetUnclaimedSyncResultCount() > 0; }
+            };
+            controls.Add(btnClaim);
+        }
+        controls.Add(btnClose);
+
+        btnBar.Controls.AddRange(controls.ToArray());
         Controls.AddRange(new Control[] { _txtInfo, btnBar, header });
     }
 }

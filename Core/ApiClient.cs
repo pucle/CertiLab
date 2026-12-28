@@ -478,17 +478,39 @@ public sealed class ApiClient : IDisposable
         _ => TimeSpan.FromSeconds(300)
     };
 
+    public static bool IsSyncResultPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var clean = path.Split('?', 2)[0].Trim().TrimEnd('/');
+        if (!clean.StartsWith("/api/sessions/", StringComparison.OrdinalIgnoreCase)
+            || !clean.EndsWith("/sync-result", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var middle = clean["/api/sessions/".Length..^"/sync-result".Length].Trim('/');
+        return middle.Length > 0 && !middle.Contains('/');
+    }
+
+    public static int GetUnclaimedSyncResultCount()
+    {
+        try
+        {
+            return WithQueueRwLock(() =>
+                ReadQueueInternal().Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path)));
+        }
+        catch { return 0; }
+    }
+
     public static List<PendingSyncItem> GetPendingItems(string? currentUserId = null)
     {
+        // Blocker #4: Ownerless items (UserId == "") NEVER auto-display for any account or guest
+        if (string.IsNullOrWhiteSpace(currentUserId))
+            return new List<PendingSyncItem>();
         try
         {
             return WithQueueRwLock(() =>
             {
                 var all = ReadQueueInternal();
-                if (string.IsNullOrWhiteSpace(currentUserId))
-                    return all.Where(x => string.IsNullOrWhiteSpace(x.UserId)).ToList();
                 return all.Where(x =>
-                    string.IsNullOrWhiteSpace(x.UserId) ||
+                    !string.IsNullOrWhiteSpace(x.UserId) &&
                     string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)).ToList();
             });
         }
@@ -555,6 +577,12 @@ public sealed class ApiClient : IDisposable
             return new SyncFlushResult(0, rem, 0, "Đang ở chế độ offline.");
         }
 
+        // Blocker #4: Never auto-flush ownerless items or when no user is signed in
+        if (string.IsNullOrWhiteSpace(currentUserId))
+        {
+            return new SyncFlushResult(0, 0, 0);
+        }
+
         // 1. Strict single-flush mutual exclusion across threads AND across OS processes (Desktop + Add-in)
         if (!await InProcessFlushGate.WaitAsync(0, ct).ConfigureAwait(false))
         {
@@ -582,8 +610,9 @@ public sealed class ApiClient : IDisposable
 
             foreach (var item in snapshot)
             {
-                bool belongsToCurrentUser = string.IsNullOrWhiteSpace(item.UserId)
-                    || (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(item.UserId, currentUserId, StringComparison.OrdinalIgnoreCase));
+                // Strict account isolation: ONLY send items explicitly owned by currentUserId (ownerless items stay isolated)
+                bool belongsToCurrentUser = !string.IsNullOrWhiteSpace(item.UserId)
+                    && string.Equals(item.UserId, currentUserId, StringComparison.OrdinalIgnoreCase);
                 if (!belongsToCurrentUser)
                     continue;
 
@@ -619,7 +648,7 @@ public sealed class ApiClient : IDisposable
                 }
             }
 
-            // 2. Re-read current queue from disk under lock and ONLY remove items actually sent (preserving any mid-flush EnqueuePendingPost!)
+            // 2. Re-read current queue from disk under lock and ONLY remove items actually sent (preserving any mid-flush EnqueuePendingPost & ownerless items!)
             int remainingForUser = WithQueueRwLock(() =>
             {
                 var fresh = ReadQueueInternal();
@@ -642,12 +671,99 @@ public sealed class ApiClient : IDisposable
                 }
                 WriteQueueAtomicInternal(merged);
                 return merged.Count(x =>
-                    string.IsNullOrWhiteSpace(x.UserId) ||
-                    (!string.IsNullOrWhiteSpace(currentUserId) && string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase)));
+                    !string.IsNullOrWhiteSpace(x.UserId) &&
+                    string.Equals(x.UserId, currentUserId, StringComparison.OrdinalIgnoreCase));
             });
 
             NotifyQueueChanged();
             return new SyncFlushResult(sent, remainingForUser, failed, lastErr);
+        }
+        finally
+        {
+            InProcessFlushGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Option A (Blocker #4): Explicitly checks and claims ownerless legacy queue items ONLY for /api/sessions/{id}/sync-result.
+    /// Server verifies exact attempt ownership (returns 403 if owned by another user or ownerless on server); rejected items remain isolated on disk.
+    /// </summary>
+    public async Task<SyncFlushResult> ClaimUnclaimedSyncResultsAsync(
+        string? bearerToken,
+        string? claimingUserId,
+        CancellationToken ct = default)
+    {
+        if (OfflineMode || string.IsNullOrWhiteSpace(bearerToken) || string.IsNullOrWhiteSpace(claimingUserId))
+            return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0, "Cần đăng nhập trực tuyến để kiểm tra và nhận lại bài.");
+
+        if (!await InProcessFlushGate.WaitAsync(0, ct).ConfigureAwait(false))
+            return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0, "Đang đồng bộ ở luồng khác.");
+
+        try
+        {
+            using var xprocFlushLock = TryAcquireCrossProcessLock(PendingQueuePath + ".flush.lock", maxWaitMs: 0);
+            if (xprocFlushLock == null)
+                return new SyncFlushResult(0, GetUnclaimedSyncResultCount(), 0, "Đang đồng bộ ở tiến trình khác.");
+
+            List<PendingSyncItem> snapshot = WithQueueRwLock(ReadQueueInternal);
+            var candidates = snapshot
+                .Where(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path))
+                .ToList();
+            if (candidates.Count == 0)
+                return new SyncFlushResult(0, 0, 0);
+
+            var claimedKeys = new HashSet<string>(StringComparer.Ordinal);
+            var claimedIds = new HashSet<string>(StringComparer.Ordinal);
+            int sent = 0, rejected = 0;
+            string? lastErr = null;
+
+            foreach (var item in candidates)
+            {
+                try
+                {
+                    var payloadObj = JsonSerializer.Deserialize<JsonElement>(item.Body);
+                    var resp = await PostJsonAsync(item.BaseUrl, item.Path, payloadObj, bearerToken, item.IdempotencyKey, queueOnFailure: false, ct: ct).ConfigureAwait(false);
+                    if (resp.Ok)
+                    {
+                        sent++;
+                        if (!string.IsNullOrEmpty(item.IdempotencyKey)) claimedKeys.Add(item.IdempotencyKey);
+                        if (!string.IsNullOrEmpty(item.Id)) claimedIds.Add(item.Id);
+                    }
+                    else
+                    {
+                        rejected++;
+                        lastErr = resp.StatusCode == 403
+                            ? "Phiên thuộc tài khoản khác — giữ cách ly an toàn."
+                            : (resp.Error ?? $"HTTP {resp.StatusCode}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    rejected++;
+                    lastErr = ex.Message;
+                }
+            }
+
+            int remainingUnclaimed = WithQueueRwLock(() =>
+            {
+                var fresh = ReadQueueInternal();
+                var merged = new List<PendingSyncItem>(fresh.Count);
+                foreach (var cur in fresh)
+                {
+                    if (string.IsNullOrWhiteSpace(cur.UserId) && IsSyncResultPath(cur.Path)
+                        && ((!string.IsNullOrEmpty(cur.IdempotencyKey) && claimedKeys.Contains(cur.IdempotencyKey))
+                            || (!string.IsNullOrEmpty(cur.Id) && claimedIds.Contains(cur.Id))))
+                    {
+                        continue; // Verified owner by server -> remove claimed item
+                    }
+                    merged.Add(cur); // Keep 403 / non-sync-result / newly added items untouched with UserId == ""
+                }
+                WriteQueueAtomicInternal(merged);
+                return merged.Count(x => string.IsNullOrWhiteSpace(x.UserId) && IsSyncResultPath(x.Path));
+            });
+
+            NotifyQueueChanged();
+            return new SyncFlushResult(sent, remainingUnclaimed, rejected, lastErr);
         }
         finally
         {

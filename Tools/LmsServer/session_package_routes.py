@@ -432,8 +432,9 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
         row = tx.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,))
         if not row:
             raise HTTPException(404, "Không tìm thấy phiên làm bài.")
-        if str(row["user_id"]) != uid and user.get("role") != "admin":
-            raise HTTPException(403, "Không có quyền nộp bài cho phiên của người khác.")
+        owner_id = str(row["user_id"] or "").strip()
+        if not owner_id or not uid or owner_id != uid:
+            raise HTTPException(403, "Không có quyền nộp bài cho phiên không thuộc tài khoản này.")
 
         # Idempotency guard: never double-count duplicate submissions
         if str(row["status"]) == "submitted":

@@ -179,13 +179,11 @@ public sealed class AutoSnapshotManager
                 if (m == null || string.IsNullOrWhiteSpace(m.DocumentFileName) || string.IsNullOrWhiteSpace(m.DocumentSha256))
                     continue;
 
-                // Strict account isolation on shared machines
-                if (!string.IsNullOrWhiteSpace(m.UserId))
-                {
-                    if (string.IsNullOrWhiteSpace(currentUserId) ||
-                        !string.Equals(m.UserId, currentUserId, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                }
+                // Strict account isolation on shared machines (Option B: ownerless snapshots never auto-show for any user or guest, and are never deleted)
+                if (string.IsNullOrWhiteSpace(m.UserId) ||
+                    string.IsNullOrWhiteSpace(currentUserId) ||
+                    !string.Equals(m.UserId, currentUserId, StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 var docPath = Path.Combine(_rootDir, m.DocumentFileName);
                 if (!File.Exists(docPath)) continue;

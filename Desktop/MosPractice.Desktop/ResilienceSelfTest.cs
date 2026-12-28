@@ -412,6 +412,91 @@ internal static class ResilienceSelfTest
             {
                 AutoSnapshotManager.RootDirOverrideForTest = null;
             }
+
+            // --- Blocker #4: Ownerless Recovery (Option B passive isolation) & Ownerless Queue (Option A only for sync-result) ---
+            var b4RecDir = Path.Combine(tmp, "RecoveryB4");
+            var b4Mgr = new AutoSnapshotManager(b4RecDir);
+            var b4SnapRes = b4Mgr.SaveAtomicSnapshot("att_ownerless_snap", workDoc, new RecoveryManifest
+            {
+                UserId = "", // Ownerless legacy / guest crash snapshot
+                AttemptId = "att_ownerless_snap",
+                Mode = "testing",
+                RemainingSeconds = 1200
+            });
+            var b4SnapFilesBefore = Directory.GetFiles(b4RecDir).Length;
+            Assert("B4.1 Ownerless recovery snapshot never auto-shows for any account or guest, and is not deleted",
+                b4SnapRes.Ok
+                && !b4Mgr.TryFindLatestValid("user_B").HasValue
+                && !b4Mgr.TryFindLatestValid("").HasValue
+                && !b4Mgr.TryFindLatestValid(null).HasValue
+                && Directory.GetFiles(b4RecDir).Length == b4SnapFilesBefore);
+
+            // Seed 3 ownerless queue items (UserId == ""):
+            // - sync-result owned by user_B on server (200)
+            // - sync-result owned by someone else / ownerless on server (403)
+            // - non-sync-result endpoint (/api/attempts/start)
+            ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_unclaimed_mine/sync-result", "{\"score1000\":810}",
+                "unclaimed:mine", userId: "", attemptId: "att_unclaimed_mine", examTitle: "Unclaimed Mine", score1000: 810);
+            ApiClient.EnqueuePendingPost(mockBase, "/api/sessions/att_unclaimed_other/sync-result", "{\"score1000\":790}",
+                "unclaimed:other", userId: "", attemptId: "att_unclaimed_other", examTitle: "Unclaimed Other", score1000: 790);
+            ApiClient.EnqueuePendingPost(mockBase, "/api/attempts/start", "{\"examId\":\"mo210\"}",
+                "unclaimed:non_sync", userId: "", attemptId: "", examTitle: "Non Sync", score1000: 0);
+
+            int b4AutoPosts = 0;
+            using var b4AutoHandler = new TestHttpHandler(req =>
+            {
+                if ((req.RequestUri?.AbsolutePath ?? "") == "/health")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                Interlocked.Increment(ref b4AutoPosts);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+            });
+            using var b4AutoClient = new ApiClient(b4AutoHandler);
+            var b4AutoFlushUser = await b4AutoClient.FlushPendingPostsDetailedAsync("tok_B", "user_B", forceNow: true);
+            var b4AutoFlushAnon = await b4AutoClient.FlushPendingPostsAsync("tok_B");
+            var rawLinesAfterAuto = File.Exists(queueFile) ? File.ReadAllLines(queueFile).Count(l => !string.IsNullOrWhiteSpace(l)) : 0;
+            Assert("B4.2 Ownerless queue items never auto-show, never auto-flush for any account, and are not deleted",
+                ApiClient.GetPendingItems("user_B").Count == 0
+                && ApiClient.GetPendingItems("").Count == 0
+                && ApiClient.GetPendingItems(null).Count == 0
+                && b4AutoFlushUser.Sent == 0
+                && b4AutoFlushAnon == 0
+                && b4AutoPosts == 0
+                && rawLinesAfterAuto == 3,
+                $"pendingForB={ApiClient.GetPendingItems("user_B").Count} autoPosts={b4AutoPosts} rawLines={rawLinesAfterAuto}");
+
+            // Option A verification: explicit ClaimUnclaimedSyncResultsAsync ONLY sends /sync-result items,
+            // removes the 200-OK item owned by user_B, keeps 403 item isolated with UserId=="", and never touches non-sync-result items!
+            var b4ClaimPaths = new List<string>();
+            using var b4ClaimHandler = new TestHttpHandler(req =>
+            {
+                var p = req.RequestUri?.AbsolutePath ?? "";
+                if (p == "/health")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json") };
+                lock (b4ClaimPaths) b4ClaimPaths.Add(p);
+                if (p.Contains("att_unclaimed_mine", StringComparison.Ordinal))
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+                return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                { Content = new StringContent("{\"detail\":\"Forbidden\"}", Encoding.UTF8, "application/json") };
+            });
+            using var b4ClaimClient = new ApiClient(b4ClaimHandler);
+            Assert("B4.3a GetUnclaimedSyncResultCount counts only /sync-result ownerless items (2 of 3)",
+                ApiClient.GetUnclaimedSyncResultCount() == 2);
+            var claimRes = await b4ClaimClient.ClaimUnclaimedSyncResultsAsync("tok_B", "user_B");
+            var remainingRaw = File.Exists(queueFile) ? File.ReadAllLines(queueFile).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray() : Array.Empty<string>();
+            Assert("B4.3b Option A claims owned sync-result (200), keeps 403 sync-result & non-sync-result isolated without UserId mutation",
+                claimRes.Sent == 1
+                && claimRes.Remaining == 1
+                && claimRes.Failed == 1
+                && b4ClaimPaths.Count == 2
+                && !b4ClaimPaths.Any(p => p.Contains("/api/attempts/start", StringComparison.Ordinal))
+                && remainingRaw.Length == 2
+                && remainingRaw.Any(l => l.Contains("att_unclaimed_other") && l.Contains("\"userId\":\"\""))
+                && remainingRaw.Any(l => l.Contains("/api/attempts/start") && l.Contains("\"userId\":\"\"")),
+                $"sent={claimRes.Sent} rem={claimRes.Remaining} paths={string.Join(",", b4ClaimPaths)} rawLen={remainingRaw.Length}");
         }
         finally
         {
