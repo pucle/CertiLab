@@ -1,18 +1,8 @@
-# Build gói add-in GỐC trên máy Windows của GitHub mỗi khi mã add-in thay đổi, rồi đăng lên Release "addin-latest".
+# Build gói cài đặt đa hệ điều hành và phát hành lên Release "addin-latest" CHỈ KHI kích hoạt thủ công (workflow_dispatch).
 # LMS (Render) tự lấy bản mới nhất từ đây (đặt ADDIN_GITHUB_REPO) và gắn địa chỉ máy chủ vào gói khi học viên bấm tải.
 name: Build add-in package
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "VERSION"
-      - "AddIn/**"
-      - "Core/**"
-      - "Desktop/**"
-      - "Installer/**"
-      - "Tools/GradeCli/**"
-      - ".github/workflows/build-addin.yml"
   workflow_dispatch:
 
 permissions:

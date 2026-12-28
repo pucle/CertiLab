@@ -191,3 +191,35 @@ def test_idempotency_sync_result_no_duplicate_rows(client_and_env):
     db = get_db(Path(os.environ["LMS_DATA"]))
     cnt = db.fetchone("SELECT COUNT(*) AS n FROM task_results WHERE attempt_id = ?", (aid,))
     assert int(cnt["n"]) == 2, f"Expected 2 task_results, got {cnt['n']}"
+
+
+def test_release_workflow_manual_dispatch_only():
+    """Release workflow build-addin.yml must ONLY trigger manually (workflow_dispatch), never automatically on push/PR."""
+    wf_path = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "build-addin.yml"
+    assert wf_path.exists(), f"Missing workflow file: {wf_path}"
+    lines = wf_path.read_text(encoding="utf-8").splitlines()
+    in_on_block = False
+    on_keys: list[str] = []
+    for raw in lines:
+        code = raw.split("#", 1)[0].rstrip()
+        if not code.strip():
+            continue
+        if not code.startswith(" "):
+            if code.startswith("on:"):
+                in_on_block = True
+                inline = code[3:].strip()
+                if inline:
+                    on_keys.append(inline.strip("[] "))
+                continue
+            if in_on_block:
+                break
+        elif in_on_block:
+            indent = len(code) - len(code.lstrip(" "))
+            if indent == 2 and code.strip().endswith(":"):
+                on_keys.append(code.strip()[:-1].strip())
+            elif indent == 2 and ":" in code:
+                on_keys.append(code.strip().split(":", 1)[0].strip())
+
+    assert "workflow_dispatch" in on_keys, f"Expected workflow_dispatch in build-addin.yml triggers, got {on_keys}"
+    assert "push" not in on_keys, f"Release workflow must NOT auto-run on push, got triggers: {on_keys}"
+    assert "pull_request" not in on_keys, f"Release workflow must NOT auto-run on pull_request, got triggers: {on_keys}"
