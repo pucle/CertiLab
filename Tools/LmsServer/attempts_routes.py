@@ -426,74 +426,16 @@ def submit_attempt_task(attempt_id: str, task_id: str, body: SubmitTaskBody, use
     }
 
 
-@router.post("/api/attempts/{attempt_id}/finish")
-def finish_attempt(attempt_id: str, body: FinishAttemptBody, user: dict = Depends(require_user)):
-    db = _db()
-    att = db.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,))
-    if not att:
-        raise HTTPException(404, "Không tìm thấy phiên làm bài")
-    if att["user_id"] != user["id"]:
-        raise HTTPException(403, "Không có quyền kết thúc phiên làm bài này")
-
-    tasks = db.fetchall(
-        "SELECT * FROM task_results WHERE attempt_id = ? ORDER BY project_id, task_id",
-        (attempt_id,),
-    )
-    total_earned = sum(float(t["earned_points"] or 0) for t in tasks)
-    total_max = sum(float(t["max_points"] or 0) for t in tasks)
-    accuracy = round(total_earned / total_max, 4) if total_max > 0 else 0.0
-    score_1000 = int(round(accuracy * 1000))
-    pass_threshold = int(att["pass_threshold"] or 700)
-    passed = 1 if score_1000 >= pass_threshold else 0
-    elapsed = float(body.elapsedSeconds) if body.elapsedSeconds is not None else sum(float(t["active_seconds"] or 0) for t in tasks)
-    now = _now_iso()
-
-    # Archive check-level raw records to B2/local storage as compressed JSONL.gz
-    archive_key = ""
-    if tasks:
-        try:
-            st = get_storage(Path(os.environ.get("LMS_DATA", "data")))
-            archive_key = build_object_key(att["app"], "archives", attempt_id, "checks.jsonl.gz")
-            records = [
-                {
-                    "taskId": t["task_id"],
-                    "projectId": t["project_id"],
-                    "objectiveId": t["objective_id"],
-                    "passed": bool(t["passed"]),
-                    "earnedPoints": float(t["earned_points"]),
-                    "maxPoints": float(t["max_points"]),
-                    "activeSeconds": float(t["active_seconds"]),
-                    "submitCount": int(t["submit_count"]),
-                    "usedHint": bool(t["used_hint"]),
-                    "checks": json.loads(t["checks_json"] or "[]"),
-                }
-                for t in tasks
-            ]
-            st.put_jsonl_gz(archive_key, records)
-        except Exception:
-            archive_key = ""
-
-    db.execute(
-        """UPDATE attempts
-           SET status='submitted', score_1000=?, passed=?, earned_points=?, max_points=?,
-               elapsed_seconds=?, snapshot_key=?, checks_archive_key=?, updated_at=?, submitted_at=?
-           WHERE id=?""",
-        (score_1000, passed, total_earned, total_max, elapsed, body.snapshotKey or att["snapshot_key"], archive_key, now, now, attempt_id),
-    )
-
-    # Incremental rollup into user_objective_mastery, class_objective_stats, exam_stats
-    touched_objectives = sorted({str(t["objective_id"]) for t in tasks if t["objective_id"]})
-    mastery_updates = []
-    for oid in touched_objectives:
-        mu = _recompute_user_mastery(db, user["id"], att["app"], oid)
-        if mu:
-            mastery_updates.append(mu)
-        if att["class_id"]:
-            _recompute_class_objective_stats(db, att["class_id"], att["app"], oid)
-    _recompute_exam_stats(db, att["exam_id"], att["app"])
-    db.commit()
-
-    # Objectives Breakdown for post-exam GMetrix report
+def _build_finish_payload(
+    att: dict[str, Any],
+    tasks: list[dict[str, Any]],
+    score_1000: int,
+    pass_threshold: int,
+    passed: int,
+    accuracy: float,
+    archive_key: str,
+    mastery_updates: list[dict[str, Any]],
+) -> dict[str, Any]:
     obj_groups: dict[str, dict[str, Any]] = {}
     missed_task_ids: list[str] = []
     for t in tasks:
@@ -508,13 +450,13 @@ def finish_attempt(attempt_id: str, body: FinishAttemptBody, user: dict = Depend
         g["activeSeconds"] += float(t["active_seconds"] or 0)
 
     breakdown = []
-    for oid, g in obj_groups.items():
+    for _, g in obj_groups.items():
         acc = round(g["earned"] / g["max"], 4) if g["max"] > 0 else 0.0
         breakdown.append({**g, "accuracy": acc, "avgSeconds": round(g["activeSeconds"] / g["tasks"], 1)})
 
     avg_task_sec = round(sum(float(t["active_seconds"] or 0) for t in tasks) / len(tasks), 1) if tasks else 0.0
     return {
-        "attemptId": attempt_id,
+        "attemptId": str(att["id"]),
         "app": att["app"],
         "examId": att["exam_id"],
         "mode": att["mode"],
@@ -533,6 +475,123 @@ def finish_attempt(attempt_id: str, body: FinishAttemptBody, user: dict = Depend
         "checksArchiveKey": archive_key,
         "metrics": METRIC_DEFINITIONS,
     }
+
+
+@router.post("/api/attempts/{attempt_id}/finish")
+def finish_attempt(attempt_id: str, body: FinishAttemptBody, request: Request, user: dict = Depends(require_user)):
+    db = _db()
+    uid = user["id"]
+    idem_key = request.headers.get("Idempotency-Key")
+    route_key = f"/api/attempts/{attempt_id}/finish"
+
+    def _tx_finish(tx) -> tuple[bool, dict[str, Any], str, list[dict[str, Any]]]:
+        cached = lookup_idempotency(tx, uid, route_key, idem_key, strict=True)
+        if cached is not None:
+            return False, cached, "", []
+
+        att = tx.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,))
+        if not att:
+            raise HTTPException(404, "Không tìm thấy phiên làm bài")
+        if att["user_id"] != uid:
+            raise HTTPException(403, "Không có quyền kết thúc phiên làm bài này")
+
+        tasks = tx.fetchall(
+            "SELECT * FROM task_results WHERE attempt_id = ? ORDER BY project_id, task_id",
+            (attempt_id,),
+        )
+        total_earned = sum(float(t["earned_points"] or 0) for t in tasks)
+        total_max = sum(float(t["max_points"] or 0) for t in tasks)
+        accuracy = round(total_earned / total_max, 4) if total_max > 0 else 0.0
+        pass_threshold = int(att["pass_threshold"] or 700)
+
+        if str(att["status"]) == "submitted":
+            existing_resp = _build_finish_payload(
+                att,
+                tasks,
+                int(att["score_1000"] or 0),
+                pass_threshold,
+                int(att["passed"] or 0),
+                accuracy,
+                str(att.get("checks_archive_key") or ""),
+                [],
+            )
+            return False, existing_resp, "", []
+
+        score_1000 = int(round(accuracy * 1000))
+        passed = 1 if score_1000 >= pass_threshold else 0
+        elapsed = float(body.elapsedSeconds) if body.elapsedSeconds is not None else sum(float(t["active_seconds"] or 0) for t in tasks)
+        now = _now_iso()
+
+        planned_archive_key = build_object_key(att["app"], "archives", attempt_id, "checks.jsonl.gz") if tasks else ""
+        cur = tx.execute(
+            """UPDATE attempts
+               SET status='submitted', score_1000=?, passed=?, earned_points=?, max_points=?,
+                   elapsed_seconds=?, snapshot_key=?, checks_archive_key=?, updated_at=?, submitted_at=?
+               WHERE id=? AND status != 'submitted'""",
+            (score_1000, passed, total_earned, total_max, elapsed, body.snapshotKey or att["snapshot_key"], planned_archive_key, now, now, attempt_id),
+        )
+        if cur.rowcount == 0:
+            latest = tx.fetchone("SELECT * FROM attempts WHERE id = ?", (attempt_id,)) or att
+            existing_resp = _build_finish_payload(
+                latest,
+                tasks,
+                int(latest["score_1000"] or 0),
+                pass_threshold,
+                int(latest["passed"] or 0),
+                accuracy,
+                str(latest.get("checks_archive_key") or ""),
+                [],
+            )
+            return False, existing_resp, "", []
+
+        touched_objectives = sorted({str(t["objective_id"]) for t in tasks if t["objective_id"]})
+        mastery_updates = []
+        for oid in touched_objectives:
+            mu = _recompute_user_mastery(tx, uid, att["app"], oid)
+            if mu:
+                mastery_updates.append(mu)
+            if att["class_id"]:
+                _recompute_class_objective_stats(tx, att["class_id"], att["app"], oid)
+        _recompute_exam_stats(tx, att["exam_id"], att["app"])
+
+        records = [
+            {
+                "taskId": t["task_id"],
+                "projectId": t["project_id"],
+                "objectiveId": t["objective_id"],
+                "passed": bool(t["passed"]),
+                "earnedPoints": float(t["earned_points"]),
+                "maxPoints": float(t["max_points"]),
+                "activeSeconds": float(t["active_seconds"]),
+                "submitCount": int(t["submit_count"]),
+                "usedHint": bool(t["used_hint"]),
+                "checks": json.loads(t["checks_json"] or "[]"),
+            }
+            for t in tasks
+        ] if tasks else []
+
+        resp = _build_finish_payload(
+            att, tasks, score_1000, pass_threshold, passed, accuracy, planned_archive_key, mastery_updates
+        )
+        save_idempotency(tx, uid, route_key, idem_key, resp, strict=True)
+        return True, resp, planned_archive_key, records
+
+    won, resp, archive_key, records = db.run_in_transaction(_tx_finish, max_retries=3)
+
+    # ONLY the winning request writes the archive object; duplicate/losing requests NEVER touch or overwrite it!
+    if won and archive_key and records:
+        try:
+            st = get_storage(Path(os.environ.get("LMS_DATA", "data")))
+            st.put_jsonl_gz(archive_key, records)
+        except Exception:
+            try:
+                db.execute("UPDATE attempts SET checks_archive_key = '' WHERE id = ?", (attempt_id,))
+                db.commit()
+            except Exception:
+                pass
+            resp = {**resp, "checksArchiveKey": ""}
+
+    return resp
 
 
 @router.post("/api/attempts/{attempt_id}/review-missed")

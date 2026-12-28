@@ -2,15 +2,28 @@
 from contextlib import contextmanager
 import logging
 import os
+from pathlib import Path
+import random
 import sqlite3
 import threading
 import time
-from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, TypeVar
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger("mospractice.db")
 
 _TRANSIENT_SQLSTATES = {"57P01", "57P02", "57P03", "08000", "08003", "08006", "25P03"}
+_RETRYABLE_TX_SQLSTATES = {"40P01", "40001"}
+
+
+def _is_retryable_tx_conflict(exc: Exception) -> bool:
+    state = getattr(exc, "sqlstate", None)
+    if state in _RETRYABLE_TX_SQLSTATES:
+        return True
+    if type(exc).__name__ in ("DeadlockDetected", "SerializationFailure"):
+        return True
+    return "deadlock detected" in str(exc).lower()
 
 
 def _is_transient_pg_error(exc: Exception) -> bool:
@@ -192,6 +205,20 @@ class DbConn:
 
         with self._lock:
             if self.backend == "sqlite":
+                if self._in_tx:
+                    sp_name = f"sp_{int(time.monotonic_ns())}"
+                    self.conn.execute(f"SAVEPOINT {sp_name}")
+                    try:
+                        yield _DbTx(self.backend, self.conn)
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    except Exception:
+                        try:
+                            self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                            self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                        except Exception:
+                            pass
+                        raise
+                    return
                 if getattr(self.conn, "in_transaction", False):
                     self.conn.commit()
                 self.conn.execute("BEGIN IMMEDIATE")
@@ -202,6 +229,28 @@ class DbConn:
                         self.conn.rollback()
                 except Exception:
                     pass
+                # Ensure unpooled connection survived idle periods / server restarts before beginning unit of work
+                if self._reconnect is not None:
+                    need_reconnect = bool(getattr(self.conn, "closed", False))
+                    if not need_reconnect:
+                        try:
+                            with self.conn.cursor() as probe:
+                                probe.execute("SELECT 1")
+                            self.conn.rollback()
+                        except Exception as probe_exc:
+                            if _is_transient_pg_error(probe_exc) or bool(getattr(self.conn, "closed", False)):
+                                need_reconnect = True
+                            else:
+                                try:
+                                    self.conn.rollback()
+                                except Exception:
+                                    pass
+                    if need_reconnect:
+                        try:
+                            self.conn.close()
+                        except Exception:
+                            pass
+                        self.conn = self._reconnect()
             self._in_tx = True
             try:
                 yield _DbTx(self.backend, self.conn)
@@ -214,6 +263,28 @@ class DbConn:
                 raise
             finally:
                 self._in_tx = False
+
+    def run_in_transaction(self, fn: Callable[["_DbTx"], _T], max_retries: int = 3) -> _T:
+        """Execute ``fn(tx)`` atomically inside ``self.transaction()``, retrying the entire unit on PostgreSQL 40P01/40001."""
+        retries = max(0, int(max_retries))
+        for attempt in range(retries + 1):
+            try:
+                with self.transaction() as tx:
+                    return fn(tx)
+            except Exception as exc:
+                if attempt < retries and _is_retryable_tx_conflict(exc):
+                    delay = (0.025 * (2 ** attempt)) + random.uniform(0.0, 0.025)
+                    logger.warning(
+                        "Retrying DB transaction after deadlock/serialization conflict (sqlstate=%s, attempt=%d/%d): %s",
+                        getattr(exc, "sqlstate", "?"),
+                        attempt + 1,
+                        retries,
+                        exc,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise
+        raise RuntimeError("Unreachable transaction retry loop")  # pragma: no cover
 
     def executescript(self, script: str):
         if self._pool is not None:
@@ -313,6 +384,7 @@ def create_connection(data_dir: Path | None = None, database_url: str | None = N
                     max_idle=180,
                     max_lifetime=1800,
                     timeout=25,
+                    check=ConnectionPool.check_connection,
                     open=True,
                     kwargs={
                         "row_factory": dict_row,

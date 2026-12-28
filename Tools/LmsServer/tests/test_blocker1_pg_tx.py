@@ -276,3 +276,185 @@ def test_idempotency_write_failure_rolls_back_sync_result(pg_env):
     assert r_ok.status_code == 200 and r_ok.json()["idempotent"] is False
     att_ok = db.fetchone("SELECT status, score_1000 FROM attempts WHERE id = ?", ("att_idemfail_1",))
     assert att_ok["status"] == "submitted" and int(att_ok["score_1000"]) == 900
+
+
+def test_transaction_recovers_after_idle_connections_terminated(pg_env):
+    """Pool check=ConnectionPool.check_connection (and unpooled reconnect) must discard killed idle connections."""
+    db, _, _ = pg_env
+    assert db.fetchone("SELECT 1 AS ok")["ok"] == 1
+
+    with psycopg.connect(PG_URL, autocommit=True) as killer:
+        with killer.cursor() as cur:
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+
+    with db.transaction() as tx:
+        row = tx.fetchone("SELECT 1 AS ok")
+        assert row is not None and int(row["ok"]) == 1
+
+
+def test_same_user_concurrent_reversed_objectives_no_deadlock_and_40p01_retry(pg_env):
+    """Aggregating & sorting by objective_id prevents user_objective_mastery deadlocks; run_in_transaction retries 40P01."""
+    import threading
+    import server
+    from fastapi.testclient import TestClient
+
+    db, _, hdr = pg_env
+    objs = [f"MO210.DL.{i:02d}" for i in range(1, 15)]
+    _seed_attempt(db, "att_dl_fwd")
+    _seed_attempt(db, "att_dl_rev")
+
+    p_fwd = {
+        "score1000": 800,
+        "earnedPoints": 14.0,
+        "maxPoints": 14.0,
+        "elapsedSeconds": 120,
+        "tasks": [
+            {"projectId": "p1", "taskId": f"tf_{i}", "objectiveId": o, "earned": 1.0, "maxPoints": 1.0, "passed": True}
+            for i, o in enumerate(objs)
+        ],
+    }
+    p_rev = {
+        "score1000": 800,
+        "earnedPoints": 14.0,
+        "maxPoints": 14.0,
+        "elapsedSeconds": 120,
+        "tasks": [
+            {"projectId": "p1", "taskId": f"tr_{i}", "objectiveId": o, "earned": 1.0, "maxPoints": 1.0, "passed": True}
+            for i, o in enumerate(reversed(objs))
+        ],
+    }
+
+    barrier = threading.Barrier(2)
+
+    def _fire(args):
+        aid, pay = args
+        with TestClient(server.app, raise_server_exceptions=False) as c:
+            barrier.wait(timeout=10)
+            r = c.post(
+                f"/api/sessions/{aid}/sync-result",
+                json=pay,
+                headers={**hdr, "Idempotency-Key": f"dl-key-{aid}"},
+            )
+            return r.status_code, r.text
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        r1, r2 = list(ex.map(_fire, [("att_dl_fwd", p_fwd), ("att_dl_rev", p_rev)]))
+
+    assert r1[0] == 200 and r2[0] == 200, f"Deadlock or 500 on concurrent reversed objectives: r1={r1} r2={r2}"
+
+    # Verify bounded 40P01 retry helper rolls back aborted attempt 1 and succeeds on attempt 2
+    assert hasattr(db, "run_in_transaction"), "DbConn must expose run_in_transaction with bounded 40P01 retry"
+    calls = {"n": 0}
+
+    class _FakeDeadlock(Exception):
+        sqlstate = "40P01"
+
+    _seed_attempt(db, "att_40p01_retry")
+
+    def _flaky_unit(tx):
+        calls["n"] += 1
+        tx.execute("UPDATE attempts SET score_1000 = ? WHERE id = ?", (calls["n"] * 100, "att_40p01_retry"))
+        if calls["n"] == 1:
+            raise _FakeDeadlock("simulated deadlock")
+        return "ok"
+
+    assert db.run_in_transaction(_flaky_unit, max_retries=3) == "ok"
+    assert calls["n"] == 2
+    row = db.fetchone("SELECT score_1000 FROM attempts WHERE id = ?", ("att_40p01_retry",))
+    assert int(row["score_1000"]) == 200
+
+
+def test_finish_attempt_atomic_rollback_and_no_archive_overwrite(pg_env, monkeypatch):
+    """POST /api/attempts/{id}/finish must run in db.transaction() AND duplicate/losing requests must NEVER overwrite winner's archive."""
+    import threading
+    import server
+    import storage as storage_mod
+    from fastapi.testclient import TestClient
+
+    db, client, hdr = pg_env
+    _seed_attempt(db, "att_fin_atomic")
+    now = datetime.now(timezone.utc).isoformat()
+    for idx, tid in enumerate(("t_fin_1", "t_fin_2"), 1):
+        db.execute(
+            """INSERT INTO task_results(
+                   id, attempt_id, user_id, app, exam_id, project_id, task_id, objective_id,
+                   passed, earned_points, max_points, checks_passed, checks_total,
+                   active_seconds, submit_count, used_hint, flagged, skipped, checks_json, created_at
+               ) VALUES(?, 'att_fin_atomic', 'u_b1', 'excel', 'mo210-sample-1', 'p1', ?, 'MO210.1.1',
+                        1, 5.0, 5.0, 1, 1, 30, 1, 0, 0, 0, '[]', ?)""",
+            (f"tr_fin_{idx}_{db._pool is not None}", tid, now),
+        )
+    db.commit()
+
+    # 1. Force error inside _recompute_exam_stats AFTER UPDATE attempts -> must roll back attempts.status to in_progress!
+    with psycopg.connect(PG_URL, autocommit=True) as raw_conn:
+        with raw_conn.cursor() as cur:
+            cur.execute("SET lock_timeout = '3s'")
+            cur.execute("ALTER TABLE exam_stats DROP CONSTRAINT IF EXISTS chk_fin_boom")
+            cur.execute("ALTER TABLE exam_stats ADD CONSTRAINT chk_fin_boom CHECK (attempt_count < 0) NOT VALID")
+
+    try:
+        r_err = client.post(
+            "/api/attempts/att_fin_atomic/finish",
+            json={"elapsedSeconds": 95},
+            headers={**hdr, "Idempotency-Key": "fin-idem-rollback"},
+        )
+        assert r_err.status_code >= 500
+        att_after_err = db.fetchone("SELECT status FROM attempts WHERE id = ?", ("att_fin_atomic",))
+        assert att_after_err["status"] == "in_progress", f"Partial /finish leaked status={att_after_err['status']}"
+    finally:
+        if db.conn is not None:
+            try:
+                db.conn.rollback()
+            except Exception:
+                pass
+        with psycopg.connect(PG_URL, autocommit=True) as raw_conn:
+            with raw_conn.cursor() as cur:
+                cur.execute("SET lock_timeout = '3s'")
+                cur.execute("ALTER TABLE exam_stats DROP CONSTRAINT IF EXISTS chk_fin_boom")
+
+    # 2. 4 concurrent /finish requests -> only ONE winner writes archive file; duplicates/losers NEVER overwrite it!
+    orig_put = storage_mod.LocalStorage.put_jsonl_gz
+    put_counter = {"n": 0}
+    put_lock = threading.Lock()
+
+    def _counted_put(self, key, records):
+        with put_lock:
+            put_counter["n"] += 1
+        return orig_put(self, key, records)
+
+    monkeypatch.setattr(storage_mod.LocalStorage, "put_jsonl_gz", _counted_put)
+
+    barrier = threading.Barrier(4)
+
+    def _fire_finish(i: int):
+        with TestClient(server.app, raise_server_exceptions=False) as c:
+            barrier.wait(timeout=10)
+            r = c.post(
+                "/api/attempts/att_fin_atomic/finish",
+                json={"elapsedSeconds": 100 + i},
+                headers={**hdr, "Idempotency-Key": f"fin-race-{i}"},
+            )
+            return r.status_code, r.json()
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        fin_results = list(ex.map(_fire_finish, range(4)))
+
+    assert all(code == 200 for code, _ in fin_results), f"Concurrent /finish failed: {fin_results}"
+    assert put_counter["n"] == 1, f"Losing/duplicate /finish overwrote archive! put_jsonl_gz calls={put_counter['n']}"
+
+    winner_key = fin_results[0][1]["checksArchiveKey"]
+    assert winner_key, "Expected non-empty checksArchiveKey"
+    st_inst = storage_mod.get_storage(Path(os.environ["LMS_DATA"]))
+    archive_file = st_inst.root / winner_key
+    assert archive_file.exists()
+    archive_file.write_bytes(b"WINNER_ARCHIVE_SENTINEL_BYTES")
+
+    # Subsequent duplicate /finish (both same Idempotency-Key and new Idempotency-Key) must NOT touch archive_file!
+    r_dup1 = client.post("/api/attempts/att_fin_atomic/finish", json={"elapsedSeconds": 999}, headers={**hdr, "Idempotency-Key": "fin-race-0"})
+    r_dup2 = client.post("/api/attempts/att_fin_atomic/finish", json={"elapsedSeconds": 999}, headers={**hdr, "Idempotency-Key": "fin-brand-new-key"})
+    assert r_dup1.status_code == 200 and r_dup2.status_code == 200
+    assert put_counter["n"] == 1, f"Duplicate /finish called put_jsonl_gz again ({put_counter['n']})"
+    assert archive_file.read_bytes() == b"WINNER_ARCHIVE_SENTINEL_BYTES", "Winner archive file was overwritten!"

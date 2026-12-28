@@ -424,7 +424,7 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
     idem_key = request.headers.get("Idempotency-Key")
     route_key = f"/api/sessions/{attempt_id}/sync-result"
 
-    with db.transaction() as tx:
+    def _tx_sync(tx) -> dict[str, Any]:
         cached = lookup_idempotency(tx, uid, route_key, idem_key, strict=True)
         if cached is not None:
             return {**cached, "idempotent": True}
@@ -492,6 +492,8 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
                 "passed": bool(latest["passed"]),
             }
 
+        # Aggregate mastery deltas per objective_id and apply in deterministic sorted order to eliminate 40P01 deadlocks
+        obj_rollups: dict[str, list[float]] = {}
         for t in body.tasks:
             tr_id = "tr_" + uuid.uuid4().hex[:12]
             obj_id = (t.objectiveId or "").strip().upper()
@@ -518,33 +520,44 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
                 ),
             )
             if obj_id:
-                p_inc = 1 if t.passed else 0
-                e_inc = float(t.earned)
-                m_inc = max(0.01, float(t.maxPoints))
-                tx.execute(
-                    """INSERT INTO user_objective_mastery(
-                           user_id, app, objective_id, task_count, passed_count,
-                           total_earned, total_max, weighted_mastery, avg_seconds, last_practiced_at
-                       ) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT (user_id, app, objective_id) DO UPDATE SET
-                           task_count = user_objective_mastery.task_count + 1,
-                           passed_count = user_objective_mastery.passed_count + excluded.passed_count,
-                           total_earned = user_objective_mastery.total_earned + excluded.total_earned,
-                           total_max = user_objective_mastery.total_max + excluded.total_max,
-                           weighted_mastery = ROUND((user_objective_mastery.passed_count + excluded.passed_count) * 100.0 / (user_objective_mastery.task_count + 1), 1),
-                           last_practiced_at = excluded.last_practiced_at""",
-                    (
-                        uid,
-                        app_norm,
-                        obj_id,
-                        p_inc,
-                        e_inc,
-                        m_inc,
-                        100.0 if t.passed else 0.0,
-                        float(max(0, t.activeSeconds)),
-                        now,
-                    ),
-                )
+                acc = obj_rollups.setdefault(obj_id, [0.0, 0.0, 0.0, 0.0, 0.0])
+                acc[0] += 1.0
+                acc[1] += 1.0 if t.passed else 0.0
+                acc[2] += float(t.earned)
+                acc[3] += max(0.01, float(t.maxPoints))
+                acc[4] += float(max(0, t.activeSeconds))
+
+        for obj_id in sorted(obj_rollups.keys()):
+            t_inc_f, p_inc_f, e_inc, m_inc, sec_sum = obj_rollups[obj_id]
+            t_inc = int(t_inc_f)
+            p_inc = int(p_inc_f)
+            init_mastery = round(p_inc * 100.0 / t_inc, 1) if t_inc > 0 else 0.0
+            init_avg_sec = round(sec_sum / t_inc, 2) if t_inc > 0 else 0.0
+            tx.execute(
+                """INSERT INTO user_objective_mastery(
+                       user_id, app, objective_id, task_count, passed_count,
+                       total_earned, total_max, weighted_mastery, avg_seconds, last_practiced_at
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (user_id, app, objective_id) DO UPDATE SET
+                       task_count = user_objective_mastery.task_count + excluded.task_count,
+                       passed_count = user_objective_mastery.passed_count + excluded.passed_count,
+                       total_earned = user_objective_mastery.total_earned + excluded.total_earned,
+                       total_max = user_objective_mastery.total_max + excluded.total_max,
+                       weighted_mastery = ROUND((user_objective_mastery.passed_count + excluded.passed_count) * 100.0 / (user_objective_mastery.task_count + excluded.task_count), 1),
+                       last_practiced_at = excluded.last_practiced_at""",
+                (
+                    uid,
+                    app_norm,
+                    obj_id,
+                    t_inc,
+                    p_inc,
+                    e_inc,
+                    m_inc,
+                    init_mastery,
+                    init_avg_sec,
+                    now,
+                ),
+            )
 
         resp = {
             "ok": True,
@@ -555,6 +568,8 @@ def sync_session_result(attempt_id: str, body: SyncSessionResultBody, request: R
         }
         save_idempotency(tx, uid, route_key, idem_key, resp, strict=True)
         return resp
+
+    return db.run_in_transaction(_tx_sync, max_retries=3)
 
 
 @router.get("/api/sessions/{attempt_id}/report")
