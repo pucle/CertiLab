@@ -183,6 +183,9 @@
       <span>CertiLab</span>
     </div>
     <div style="display:flex;align-items:center;gap:10px">
+      <button class="sync-pill" id="updateBtn" type="button" onclick="send('checkUpdate')" aria-live="polite" title="Có bản cập nhật mới — bấm để cập nhật">
+        <span id="updateBtnTxt">● Mới</span>
+      </button>
       <button class="sync-pill" id="syncBadgeBtn" type="button" onclick="showScreen('myitems')" aria-live="polite" title="Xem hàng đợi đồng bộ cục bộ">
         <span id="syncBadgeTxt">⏳ 0 bài chờ gửi</span>
       </button>
@@ -332,6 +335,7 @@
       <p style="margin:0 0 14px;font-size:13px;color:var(--muted)">Hỗ trợ Microsoft Excel (MO-210), Word (MO-110), PowerPoint (MO-310). Làm bài trực tiếp trong Office thật, không cần nhấn Ctrl+S.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn primary" onclick="send('openHelp')">Xem hướng dẫn 3 môn</button>
+        <button class="btn" onclick="send('checkUpdate')">Kiểm tra cập nhật</button>
         <button class="btn" onclick="send('openSettings')">Phiên bản &amp; Chẩn đoán</button>
       </div>
     </div>
@@ -603,6 +607,15 @@
           txt.textContent = msg.message || 'Đang khởi động máy chủ, có thể mất khoảng 1 phút';
           retry.style.display = msg.failed ? 'inline-flex' : 'none';
           off.style.display = 'inline-flex';
+        }
+      } else if (msg.type === 'update') {
+        const ub = document.getElementById('updateBtn');
+        const ut = document.getElementById('updateBtnTxt');
+        if (ub && ut) {
+          ub.classList.toggle('show', !!msg.show);
+          ub.classList.toggle('syncing', !!msg.busy);
+          ub.disabled = !!msg.busy;
+          if (msg.text) ut.textContent = msg.text;
         }
       }
     };

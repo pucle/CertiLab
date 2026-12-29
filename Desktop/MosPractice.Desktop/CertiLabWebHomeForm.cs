@@ -30,6 +30,9 @@ public sealed class CertiLabWebHomeForm : Form
     private bool _isDark;
     private bool _isSyncing;
     private string _syncBannerMsg = "";
+    private bool _updatePromptShown;
+    private bool _updateBusy;
+    private UpdateManifestInfo? _availableUpdate;
 
     private static string HistoryPath => Path.Combine(AppBrand.DataDir, "history.jsonl");
     private static string SavedSessionPath => Path.Combine(AppBrand.DataDir, "saved-session.json");
@@ -90,6 +93,7 @@ public sealed class CertiLabWebHomeForm : Form
                 case "ready":
                     _webReady = true;
                     PushState();
+                    _ = CheckForUpdateOnStartupAsync();
                     break;
                 case "startExam":
                     LaunchExamPath = r.TryGetProperty("path", out var ep) ? ep.GetString() : null;
@@ -126,6 +130,9 @@ public sealed class CertiLabWebHomeForm : Form
                 case "openSettings":
                     using (var about = new AboutDiagnosticsDialog(_serverUrl, null, () => { }))
                         about.ShowDialog(this);
+                    break;
+                case "checkUpdate":
+                    _ = CheckForUpdateInteractiveAsync();
                     break;
                 case "openHelp":
                     using (var g = new PerAppGuideDialog("excel"))
@@ -174,6 +181,151 @@ public sealed class CertiLabWebHomeForm : Form
     {
         if (!_webReady || IsDisposed || !IsHandleCreated) return;
         BeginInvoke(PushState);
+    }
+
+    private void SendUpdateUi(bool show, string text, bool busy = false, bool required = false)
+    {
+        if (!_webReady || IsDisposed || !IsHandleCreated) return;
+        SendJson(new { type = "update", show, text, busy, required });
+    }
+
+    private async Task CheckForUpdateOnStartupAsync()
+    {
+        if (_updateBusy || IsDisposed) return;
+        try
+        {
+            if (ApiClient.Shared.OfflineMode) return;
+            await ApiClient.Shared.EnsureBackendAwakeAsync(_serverUrl);
+            if (IsDisposed || ApiClient.Shared.OfflineMode) return;
+
+            var res = await UpdateService.CheckDetailedAsync(_serverUrl);
+            if (IsDisposed || res.Status != UpdateCheckStatus.UpdateAvailable || res.Manifest == null) return;
+            var info = res.Manifest;
+            if (!UpdateService.IsNewer(info.LatestVersion, UpdateService.CurrentVersion)) return;
+
+            _availableUpdate = info;
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                SendUpdateUi(true, $"● Mới v{info.LatestVersion}", busy: false, required: info.Required);
+                if (!_updatePromptShown && (info.Required || !UpdateService.IsSnoozed(info.LatestVersion)))
+                {
+                    _updatePromptShown = true;
+                    _ = PromptAndRunUpdateAsync(info);
+                }
+            });
+        }
+        catch { }
+    }
+
+    private async Task CheckForUpdateInteractiveAsync()
+    {
+        if (_updateBusy || IsDisposed) return;
+        if (_availableUpdate != null && UpdateService.IsNewer(_availableUpdate.LatestVersion, UpdateService.CurrentVersion))
+        {
+            await PromptAndRunUpdateAsync(_availableUpdate);
+            return;
+        }
+        _updateBusy = true;
+        SendUpdateUi(true, "Đang kiểm tra...", busy: true);
+        try
+        {
+            if (!ApiClient.Shared.OfflineMode)
+                await ApiClient.Shared.EnsureBackendAwakeAsync(_serverUrl);
+            var res = await UpdateService.CheckDetailedAsync(_serverUrl);
+            if (IsDisposed) return;
+            if (res.Status == UpdateCheckStatus.Failed)
+            {
+                SendUpdateUi(false, "");
+                var choice = MessageBox.Show(
+                    this,
+                    $"Không kiểm tra được bản cập nhật:\n{res.ErrorReason}\n\nBạn có muốn mở trang tải thủ công không?",
+                    "Không kiểm tra được cập nhật",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (choice == DialogResult.Yes) OpenWebUrl("/tai-add-in");
+                return;
+            }
+            if (res.Status == UpdateCheckStatus.UpToDate || res.Manifest == null ||
+                !UpdateService.IsNewer(res.Manifest.LatestVersion, UpdateService.CurrentVersion))
+            {
+                SendUpdateUi(false, "");
+                MessageBox.Show(
+                    this,
+                    $"Bạn đang dùng phiên bản mới nhất (v{UpdateService.CurrentVersion}).\nKiểm tra lúc {res.CheckedAtLocal:HH:mm:ss}.",
+                    "Kiểm tra cập nhật",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+            _availableUpdate = res.Manifest;
+            SendUpdateUi(true, $"● Mới v{res.Manifest.LatestVersion}", busy: false, required: res.Manifest.Required);
+            _updateBusy = false;
+            await PromptAndRunUpdateAsync(res.Manifest);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+            {
+                SendUpdateUi(false, "");
+                MessageBox.Show(this, "Lỗi kiểm tra cập nhật:\n" + ex.Message, "Lỗi cập nhật", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            _updateBusy = false;
+        }
+    }
+
+    private async Task PromptAndRunUpdateAsync(UpdateManifestInfo info)
+    {
+        if (_updateBusy || IsDisposed) return;
+        using var dlg = new UpdatePromptDialog(info, false);
+        var dr = dlg.ShowDialog(this);
+        if (dlg.Choice == UpdatePromptAction.SnoozeOneDay)
+        {
+            UpdateService.SnoozeVersionForOneDay(info.LatestVersion);
+            return;
+        }
+        if (dr != DialogResult.OK || dlg.Choice != UpdatePromptAction.UpdateNow)
+            return;
+
+        var useExe = !string.IsNullOrWhiteSpace(info.SetupExeUrl);
+        var url = useExe ? info.SetupExeUrl : info.DownloadUrl;
+        var expectedSha = useExe ? info.SetupSha256 : info.Sha256;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            OpenWebUrl("/tai-add-in");
+            return;
+        }
+
+        _updateBusy = true;
+        SendUpdateUi(true, "Đang tải 0%...", busy: true, required: info.Required);
+        try
+        {
+            var prog = new Progress<int>(pct =>
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    SendUpdateUi(true, $"Đang tải {pct}%...", busy: true, required: info.Required);
+            });
+            var file = await UpdateService.DownloadAndVerifyAsync(url, expectedSha, info.LatestVersion, prog);
+            SendUpdateUi(true, $"Đang cài v{info.LatestVersion}...", busy: true, required: info.Required);
+            UpdateService.LaunchUpdaterHelper(file, info.LatestVersion);
+            BeginInvoke(Close);
+        }
+        catch (Exception ex)
+        {
+            UpdateService.LogUpdate($"WebHome update failed: {ex.Message}");
+            if (!IsDisposed)
+            {
+                MessageBox.Show(this, "Không thể hoàn tất tải bản cập nhật:\n" + ex.Message, "Lỗi cập nhật", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                SendUpdateUi(true, $"● Mới v{info.LatestVersion}", busy: false, required: info.Required);
+            }
+        }
+        finally
+        {
+            _updateBusy = false;
+        }
     }
 
     private async Task SyncPendingQueueAsync(bool forceNow)
