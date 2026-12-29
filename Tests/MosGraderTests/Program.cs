@@ -393,6 +393,7 @@ try
         v1.Projects[0].Tasks[0].Checks[1].Expected != baseExcel.Projects[0].Tasks[0].Checks[1].Expected);
 
     GoldenSuite.Run(tmp, Assert);
+    ExamProgressTrackerTests.Run(Assert);
 }
 finally
 {

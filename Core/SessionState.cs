@@ -26,6 +26,7 @@ public class SessionState
     public int ProjectIndex { get; set; }
     public int TaskIndex { get; set; } = -1;
     public List<string> OpenPaths { get; set; } = new();
+    public List<string> Viewed { get; set; } = new();
     public List<string> Completed { get; set; } = new();
     public List<string> Flagged { get; set; } = new();
     public List<ProjectResultDto?> Results { get; set; } = new();
