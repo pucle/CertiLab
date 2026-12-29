@@ -6,7 +6,19 @@ on:
   pull_request:
     branches: [ main ]
   workflow_call:
+    inputs:
+      run_macos_gate:
+        description: "Chạy kiểm tra OOXML Grader trên macOS (bắt buộc khi phát hành công khai)"
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      run_macos_gate:
+        description: "Chạy thêm job macOS OOXML Grader"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -186,7 +198,7 @@ jobs:
 
   ooxml-grader-macos:
     name: Core OOXML Grader (macOS - manual)
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ inputs.run_macos_gate == true }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:

@@ -296,3 +296,115 @@ def test_release_workflow_publish_release_default_false_and_artifact_only():
 
     assert release_touching_jobs == 1, f"Expected exactly 1 gated publish job, found {release_touching_jobs}"
 
+
+def _eval_gh_bool_if(expr: str, *, event_name: str, inputs: dict[str, object]) -> bool:
+    """Deterministic evaluator for simple GitHub Actions boolean `if:` expressions used in our workflow gates."""
+    s = str(expr or "").strip()
+    if not s:
+        return True
+    if s.startswith("${{") and s.endswith("}}"):
+        s = s[3:-2].strip()
+    if s == "inputs.run_macos_gate == true":
+        return inputs.get("run_macos_gate") is True
+    if s == "inputs.publish_release == true":
+        return inputs.get("publish_release") is True
+    if s == "github.event_name == 'workflow_dispatch'":
+        return event_name == "workflow_dispatch"
+    raise AssertionError(f"Unsupported/unrecognized workflow if expression in contract test: {expr!r}")
+
+
+def test_macos_gate_skipped_when_publish_release_not_true_and_on_push_pr():
+    """Case 1 + CI parity:
+    - When publish_release != true (false or omitted) in build-addin.yml, macOS job in quality-gate MUST be skipped.
+    - On push / pull_request to main, CI jobs stay unchanged and macOS job remains skipped.
+    """
+    import yaml
+
+    root = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+    rel_doc = yaml.safe_load((root / "build-addin.yml").read_text(encoding="utf-8"))
+    ci_doc = yaml.safe_load((root / "ci-cross-os-grader.yml").read_text(encoding="utf-8"))
+
+    ci_on = ci_doc.get("on") if "on" in ci_doc else ci_doc.get(True)
+    assert "push" in ci_on and "pull_request" in ci_on and "workflow_call" in ci_on and "workflow_dispatch" in ci_on
+    assert ci_on["push"]["branches"] == ["main"]
+    assert ci_on["pull_request"]["branches"] == ["main"]
+
+    wc_cfg = ci_on["workflow_call"]
+    assert isinstance(wc_cfg, dict) and "inputs" in wc_cfg, "ci-cross-os-grader.yml workflow_call must define inputs.run_macos_gate"
+    macos_in = wc_cfg["inputs"].get("run_macos_gate")
+    assert isinstance(macos_in, dict) and macos_in.get("type") == "boolean" and macos_in.get("default") is False
+
+    ci_jobs = ci_doc["jobs"]
+    for core_job in ("version-sync", "ooxml-grader-matrix", "desktop-windows-gate", "web-gate", "backend-gate"):
+        assert core_job in ci_jobs, f"Core CI job {core_job} missing"
+        assert "if" not in ci_jobs[core_job], f"Core CI job {core_job} must always run on push/PR"
+
+    macos_if = str(ci_jobs["ooxml-grader-macos"].get("if", ""))
+
+    # Push & PR to main: inputs is empty -> macOS job skipped (unchanged CI behavior)
+    assert _eval_gh_bool_if(macos_if, event_name="push", inputs={}) is False
+    assert _eval_gh_bool_if(macos_if, event_name="pull_request", inputs={}) is False
+
+    # build-addin.yml dry-run (publish_release=False or omitted): passes run_macos_gate=false -> macOS job skipped!
+    qg_job = rel_doc["jobs"]["quality-gate"]
+    assert qg_job.get("uses") == "./.github/workflows/ci-cross-os-grader.yml"
+    qg_with = qg_job.get("with") or {}
+    assert "run_macos_gate" in qg_with, "quality-gate in build-addin.yml must pass with.run_macos_gate"
+    passed_expr = str(qg_with["run_macos_gate"])
+
+    for pub_val in (False, None, "false", ""):
+        rel_inputs = {} if pub_val is None else {"publish_release": pub_val}
+        resolved_run_macos = _eval_gh_bool_if(passed_expr, event_name="workflow_dispatch", inputs=rel_inputs)
+        assert resolved_run_macos is False, f"Expected run_macos_gate=False when publish_release={pub_val!r}"
+        # Even though top-level github.event_name is 'workflow_dispatch', macOS job in called workflow MUST be skipped!
+        macos_runs = _eval_gh_bool_if(
+            macos_if,
+            event_name="workflow_dispatch",
+            inputs={"run_macos_gate": resolved_run_macos},
+        )
+        assert macos_runs is False, f"macOS gate must be skipped on dry-run (publish_release={pub_val!r})"
+
+
+def test_macos_gate_mandatory_when_publish_release_true():
+    """Case 2: When publish_release == true, macOS gate MUST run and publish-release MUST depend on quality-gate passing."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+    rel_doc = yaml.safe_load((root / "build-addin.yml").read_text(encoding="utf-8"))
+    ci_doc = yaml.safe_load((root / "ci-cross-os-grader.yml").read_text(encoding="utf-8"))
+
+    qg_job = rel_doc["jobs"]["quality-gate"]
+    qg_with = qg_job.get("with") or {}
+    assert "run_macos_gate" in qg_with, "quality-gate in build-addin.yml must pass with.run_macos_gate"
+    resolved_run_macos = _eval_gh_bool_if(
+        str(qg_with["run_macos_gate"]),
+        event_name="workflow_dispatch",
+        inputs={"publish_release": True},
+    )
+    assert resolved_run_macos is True, "run_macos_gate must evaluate to True when publish_release == True"
+
+    macos_job = ci_doc["jobs"]["ooxml-grader-macos"]
+    assert not macos_job.get("continue-on-error", False), "ooxml-grader-macos must NOT have continue-on-error"
+    macos_runs = _eval_gh_bool_if(
+        str(macos_job.get("if", "")),
+        event_name="workflow_dispatch",
+        inputs={"run_macos_gate": resolved_run_macos},
+    )
+    assert macos_runs is True, "ooxml-grader-macos must execute when publish_release == True"
+
+    build_needs = rel_doc["jobs"]["build"].get("needs") or []
+    if isinstance(build_needs, str):
+        build_needs = [build_needs]
+    assert "quality-gate" in build_needs, "'build' must depend on 'quality-gate'"
+
+    pub_job = rel_doc["jobs"]["publish-release"]
+    pub_needs = pub_job.get("needs") or []
+    if isinstance(pub_needs, str):
+        pub_needs = [pub_needs]
+    assert "build" in pub_needs, "'publish-release' must depend on 'build' (and transitively 'quality-gate')"
+    pub_if = str(pub_job.get("if", ""))
+    assert "always()" not in pub_if and "failure()" not in pub_if, (
+        f"'publish-release' must NEVER bypass a failed quality-gate (if={pub_if!r})"
+    )
+
+

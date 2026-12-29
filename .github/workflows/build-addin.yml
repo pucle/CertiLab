@@ -19,6 +19,8 @@ jobs:
   quality-gate:
     name: Mandatory Quality Gate before Release
     uses: ./.github/workflows/ci-cross-os-grader.yml
+    with:
+      run_macos_gate: ${{ inputs.publish_release == true }}
 
   build:
     needs: [quality-gate]
@@ -113,7 +115,7 @@ jobs:
 
   publish-release:
     name: Publish to GitHub Release addin-latest
-    needs: [build]
+    needs: [quality-gate, build]
     if: ${{ inputs.publish_release == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
