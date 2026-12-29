@@ -69,12 +69,13 @@ internal static class WebViewSmokeSelfTest
                         isSkipped: false,
                         tabs: [
                             { index: 0, label: 'Giới thiệu', active: false },
-                            { index: 1, label: 'Câu 1', active: true }
+                            { index: 1, label: 'Câu 1 ⚑', active: true }
                         ],
-                        summaryBtnLabel: 'Tổng quan (2/7)'
+                        summaryBtnLabel: 'Tổng quan (2/7)',
+                        hasNextProject: true
                     });
                 """,
-                domVerifyScript: "JSON.stringify({ errors: window.__smokeErrors || [], docAttr: document.documentElement.getAttribute('data-doc'), proj: document.getElementById('projLbl').textContent, sumBtn: document.getElementById('btnSummary').textContent, tabs: document.querySelectorAll('.qtab').length })",
+                domVerifyScript: "JSON.stringify({ errors: window.__smokeErrors || [], docAttr: document.documentElement.getAttribute('data-doc'), proj: document.getElementById('projLbl').textContent, sumBtn: document.getElementById('btnSummary').textContent, finBtn: document.getElementById('btnSubmit').textContent, tabs: document.querySelectorAll('.qtab').length })",
                 triggerReplyScript: "document.getElementById('btnSummary').click();",
                 expectedReplyAction: "summary",
                 assert: Check);

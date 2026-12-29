@@ -212,6 +212,7 @@ internal static class ExamSessionController
             lang = en ? "en" : "vi",
             projectLabel = projLabel,
             summaryBtnLabel,
+            hasNextProject = exam != null && projIdx + 1 < exam.Projects.Count,
             mode,
             modeLabel,
             clockText,

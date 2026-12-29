@@ -178,12 +178,15 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _dockMethod = NormalizeDockMode(dockMethod);
         _forceAppBar = forceAppBar;
         _simViewport = simViewport;
-        _dpiScale = Math.Clamp(simDpiPercent / 100f, 1.0f, 2.0f);
+        float realDpiScale = DeviceDpi > 0 ? DeviceDpi / 96f : 1.0f;
+        _dpiScale = simViewport.HasValue
+            ? Math.Clamp(simDpiPercent / 100f, 1.0f, 2.0f)
+            : Math.Clamp(realDpiScale, 1.0f, 2.0f);
         _launchUri = launchUri;
         _simulateUpdateVersion = simulateUpdateVersion;
         _postUpdateVerifyVersion = postUpdateVerifyVersion;
         _auth = SecureAuthStore.Load();
-        _expandedHeight = Math.Clamp((int)Math.Round(190 * _dpiScale), 170, 290);
+        _expandedHeight = Math.Clamp((int)Math.Round(196 * _dpiScale), 170, 300);
         _contentFontPt = 10.5f * (_dpiScale > 1.2f ? 1.15f : 1.0f);
 
         _workRoot = Path.Combine(Path.GetTempPath(), "MosPracticeDesktop", Guid.NewGuid().ToString("N")[..8]);
@@ -234,6 +237,11 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         DpiChanged += (_, _) => ScheduleDebouncedDock("dpi_change");
         Shown += (_, _) =>
         {
+            if (!_simViewport.HasValue && !File.Exists(_prefsPath))
+            {
+                float shownScale = Math.Clamp(DeviceDpi > 0 ? DeviceDpi / 96f : _dpiScale, 1.0f, 2.0f);
+                _expandedHeight = Math.Clamp((int)Math.Round(196 * shownScale), 170, 300);
+            }
             DockWindowController.RegisterEmergencyHotkey(Handle);
             ApplyBottomDock("init");
             if (DockStabilitySelfTest.IsRunning) return;
@@ -308,8 +316,13 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 ResetCurrentProject();
                 PushDockStateToWebView();
                 break;
+            case "nextProject":
+                AdvanceToNextProjectInteractive();
+                PushDockStateToWebView();
+                break;
+            case "finishExam":
             case "submit":
-                SubmitProject();
+                FinishWholeExamInteractive();
                 PushDockStateToWebView();
                 break;
             case "pickTab":
@@ -588,11 +601,11 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
         _btnAccount = MakeHeaderBtn(GetAccountButtonLabel(), S(72), (_, _) => OpenLoginOrMyItems());
         _tip.SetToolTip(_btnAccount, "Tài khoản CertiLab & Bài của tôi");
-        _btnSummaryBar = MakeHeaderBtn("Tổng quan", S(74), (_, _) => OpenExamSummaryDialog());
-        _tip.SetToolTip(_btnSummaryBar, "Xem bảng Tổng quan tiến độ toàn bài (Summary)");
-        _btnResetProject = MakeHeaderBtn("Làm lại", S(52), (_, _) => ResetCurrentProject());
-        _tip.SetToolTip(_btnResetProject, "Khôi phục file của project hiện tại về trạng thái ban đầu");
-        _btnSubmitProject = MakeHeaderBtn("Nộp bài", S(62), (_, _) => SubmitProject());
+        _btnSummaryBar = MakeHeaderBtn(DesktopStrings.IsEnglish ? "Summary" : "Tổng quan", S(74), (_, _) => OpenExamSummaryDialog());
+        _tip.SetToolTip(_btnSummaryBar, DesktopStrings.T("Xem bảng Tổng quan tiến độ toàn bài (Summary)", "View whole-exam Summary"));
+        _btnResetProject = MakeHeaderBtn(DesktopStrings.IsEnglish ? "Restart" : "Làm lại", S(52), (_, _) => ResetCurrentProject());
+        _tip.SetToolTip(_btnResetProject, DesktopStrings.T("Khôi phục file của project hiện tại về trạng thái ban đầu", "Restart current project from scratch"));
+        _btnSubmitProject = MakeHeaderBtn(DesktopStrings.IsEnglish ? "Finish Exam" : "Kết thúc bài", S(84), (_, _) => FinishWholeExamInteractive());
         _btnSubmitProject.Font = new Font("Segoe UI", 8.3f, FontStyle.Bold);
         _btnCollapse = MakeHeaderBtn("▾", S(26), (_, _) => ToggleCollapse());
         _tip.SetToolTip(_btnCollapse, "Thu gọn / Mở rộng thanh thi (Alt+M)");
@@ -1861,6 +1874,47 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         if (_exam == null) return;
         if (MessageBox.Show(this, "Khôi phục file của project hiện tại về trạng thái ban đầu?", "Làm lại project", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         OpenProjectInOffice(_projIdx, resetStarter: true);
+    }
+
+    private void AdvanceToNextProjectInteractive()
+    {
+        if (_exam == null || _exam.Projects.Count == 0) return;
+        if (_projIdx + 1 >= _exam.Projects.Count)
+        {
+            FinishWholeExamInteractive();
+            return;
+        }
+        var curProj = _exam.Projects[_projIdx];
+        if (!CaptureProjectFinalSnapshot(curProj, interactiveOnError: true))
+            return;
+        NavigateToProjectAndTask(_projIdx + 1, 0);
+    }
+
+    private void FinishWholeExamInteractive()
+    {
+        if (_exam == null || _exam.Projects.Count == 0) return;
+        bool en = DesktopStrings.IsEnglish;
+        var summary = BuildCurrentProgressSummary();
+        var msg = ExamProgressTracker.BuildFinishConfirmationMessage(summary, _mode == "assignment", en);
+        var defBtn = summary.IncompleteTasks > 0 ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1;
+        var icon = summary.IncompleteTasks > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question;
+        if (MessageBox.Show(
+                this,
+                msg,
+                en ? "Confirm Finish Exam" : "Xác nhận kết thúc bài",
+                MessageBoxButtons.YesNo,
+                icon,
+                defBtn) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        var curProj = _exam.Projects[_projIdx];
+        if (!CaptureProjectFinalSnapshot(curProj, interactiveOnError: true))
+            return;
+        SaveSessionProgress(includeWorkBackup: true);
+        _clock.Stop();
+        ShowFinalReport1000();
     }
 
     private void SubmitProject()

@@ -248,8 +248,8 @@ public class ExamPane : UserControl, IExamPane
         _tip.SetToolTip(_restartBtn, L.T("Làm lại project hiện tại từ đầu"));
         _tip.SetToolTip(_saveBtn, L.T("Lưu project hiện tại"));
         _tip.SetToolTip(_gradeBtn, L.T("Chấm điểm project hiện tại"));
-        _tip.SetToolTip(_completeBtn, L.T("Đánh dấu task đã làm xong (hiện dấu ✓ trên tab)"));
-        _tip.SetToolTip(_reviewBtn, L.T("Đánh dấu task cần xem lại (hiện dấu ★ trên tab)"));
+        _tip.SetToolTip(_completeBtn, L.P("Đánh dấu câu đã làm xong (hiện dấu ✓ trên tab)", "Mark the task as done (shows ✓ on its tab)"));
+        _tip.SetToolTip(_reviewBtn, L.P("Đánh dấu câu cần xem lại (hiện dấu ⚑ trên tab)", "Flag the task for review (shows ⚑ on its tab)"));
         _tip.SetToolTip(_helpBtn, L.T("Gợi ý, lời giải và kiểm tra task (chỉ ở chế độ Practice)"));
         _tip.SetToolTip(_projBtn, L.T("Sang project kế tiếp (ở project cuối: kết thúc bài thi)"));
         _btnRow.Controls.Add(_btnFlow);
@@ -259,7 +259,7 @@ public class ExamPane : UserControl, IExamPane
         _helpMenu.Items.Add(L.P("Gợi ý mức 2 (chỉ đường)", "Hint level 2 (direction)"), null, (s, e) => ShowHintLevel(2));
         _helpMenu.Items.Add(L.P("Lời giải đầy đủ (mức 3)", "Full solution (level 3)"), null, (s, e) => ShowSolution());
         _helpMenu.Items.Add(L.P("Minh họa (ảnh / GIF)", "Show me how (pictures / GIF)"), null, (s, e) => ShowMeHow());
-        _helpMenu.Items.Add(L.P("Kiểm tra task này", "Check this task"), null, (s, e) => CheckTask());
+        _helpMenu.Items.Add(L.P("Kiểm tra câu này", "Check this task"), null, (s, e) => CheckTask());
 
         // ----- Màn hình chính LMS (có thể cuộn dọc mượt mà) -----
         _startBtn = PrimaryBtn(L.T("Bắt đầu bài thi"), Start);
@@ -861,10 +861,10 @@ public class ExamPane : UserControl, IExamPane
         var task = _s.CurrentTask;
         var curKey = _s.CurrentTaskKey;
         _completeBtn.Text = task != null && !string.IsNullOrEmpty(curKey) && _s.Completed.Contains(curKey)
-            ? L.P("Đã xong ✓", "Completed ✓")
+            ? L.P("✓ Đã xong", "✓ Completed")
             : L.P("Đánh dấu xong", "Mark Completed");
         _reviewBtn.Text = task != null && !string.IsNullOrEmpty(curKey) && _s.Flagged.Contains(curKey)
-            ? L.P("Xem lại ★", "Flagged ★")
+            ? L.P("⚑ Xem lại", "⚑ For review")
             : L.P("Cần xem lại", "Mark for review");
 
         switch (_mode)
@@ -925,9 +925,9 @@ public class ExamPane : UserControl, IExamPane
         {
             int idx = i;
             var tKey = _s.TaskKey(_s.ProjectIndex, i);
-            var label = $"Task {i + 1}";
+            var label = $"{L.P("Câu", "Task")} {i + 1}";
             if (_s.Completed.Contains(tKey)) label += " ✓";
-            if (_s.Flagged.Contains(tKey)) label += " ★";
+            if (_s.Flagged.Contains(tKey)) label += " ⚑";
             _tabs.Controls.Add(MakeTab(label, _mode == Mode.Task && _s.TaskIndex == i, () => SelectTab(idx)));
         }
         _tabs.ResumeLayout(true);
@@ -964,8 +964,8 @@ public class ExamPane : UserControl, IExamPane
     {
         var p = _s!.Project;
         return $"**{p.TitleL()}**\n\n{p.OverviewL()}\n\n" +
-               L.P($"Project này có {p.Tasks.Count} task. Chọn tab Task ở trên hoặc bấm Câu tiếp để xem đề bài. Khi làm xong, chọn Chấm điểm.",
-                   $"This project has {p.Tasks.Count} task(s). Select a task tab above, or use Next Task, to see its instructions. When you are finished, select Grade Project.");
+               L.P($"Project này có {p.Tasks.Count} câu. Chọn tab Câu ở trên hoặc bấm Câu tiếp để xem đề bài. Khi làm xong, chọn Chấm điểm.",
+                   $"This project has {p.Tasks.Count} task(s). Select a Task tab above, or use Next Task, to see its instructions. When you are finished, select Grade Project.");
     }
 
     string SummaryText()
@@ -992,7 +992,7 @@ public class ExamPane : UserControl, IExamPane
         for (int t = 0; t < r.Tasks.Count; t++)
         {
             var tr = r.Tasks[t];
-            sb.AppendLine($"Task {t + 1}: {(tr.FullyCorrect ? L.P("đạt", "correct") : L.P("chưa đạt", "incorrect"))}  ({tr.Earned}/{tr.Max})");
+            sb.AppendLine($"{L.P("Câu", "Task")} {t + 1}: {(tr.FullyCorrect ? L.P("đạt", "correct") : L.P("chưa đạt", "incorrect"))}  ({tr.Earned}/{tr.Max})");
             if (!details) continue;
             foreach (var c in tr.Checks.Where(c => !c.Passed))
             {
@@ -1227,7 +1227,7 @@ public class ExamPane : UserControl, IExamPane
         var task = _s.CurrentTask;
         if (task == null || _mode != Mode.Task)
         {
-            MessageBox.Show(L.T("Hãy chọn một tab Task trước."), "Hint");
+            MessageBox.Show(L.T("Hãy chọn một tab Câu trước."), "Hint");
             return;
         }
         var hints = task.HintsL();
@@ -1249,10 +1249,10 @@ public class ExamPane : UserControl, IExamPane
         var task = _s.CurrentTask;
         if (task == null || _mode != Mode.Task)
         {
-            MessageBox.Show(L.T("Hãy chọn một tab Task trước."), "Show solution");
+            MessageBox.Show(L.T("Hãy chọn một tab Câu trước."), "Show solution");
             return;
         }
-        var sol = string.IsNullOrWhiteSpace(task.SolutionL()) ? L.T("Chưa có lời giải cho task này.") : task.SolutionL();
+        var sol = string.IsNullOrWhiteSpace(task.SolutionL()) ? L.T("Chưa có lời giải cho câu này.") : task.SolutionL();
         _s.UseHint(task.Id);
         SetText(task.TextL() + "\n\n**Solution**\n" + sol);
     }
@@ -1261,10 +1261,10 @@ public class ExamPane : UserControl, IExamPane
     {
         if (_s == null || _s.TestMode) return;
         var task = _s.CurrentTask;
-        if (task == null || _mode != Mode.Task) { MessageBox.Show(L.T("Hãy chọn một tab Task trước."), "Show me how"); return; }
+        if (task == null || _mode != Mode.Task) { MessageBox.Show(L.T("Hãy chọn một tab Câu trước."), "Show me how"); return; }
         if (task.Media == null || task.Media.Count == 0)
         {
-            MessageBox.Show(L.P("Task này chưa có ảnh/GIF minh họa. Người ra đề có thể thêm ở Exam Builder (ô Media).", "This task has no pictures/GIFs yet. The exam author can add them in Exam Builder (Media box)."), "Show me how");
+            MessageBox.Show(L.P("Câu này chưa có ảnh/GIF minh họa. Người ra đề có thể thêm ở Exam Builder (ô Media).", "This task has no pictures/GIFs yet. The exam author can add them in Exam Builder (Media box)."), "Show me how");
             return;
         }
         _s.UseHint(task.Id);
@@ -1317,7 +1317,7 @@ public class ExamPane : UserControl, IExamPane
         try
         {
             var (exam, n) = PracticeComposer.Build(f.Config);
-            if (exam == null) { MessageBox.Show(L.P("Không có task nào phù hợp.", "No matching tasks."), "MosPractice"); return; }
+            if (exam == null) { MessageBox.Show(L.P("Không có câu nào phù hợp.", "No matching tasks."), "MosPractice"); return; }
             if (SessionState.Exists && MessageBox.Show(L.P("Đang có một bài thi làm dở. Bắt đầu buổi ôn tập sẽ thay thế nó. Tiếp tục?", "There is an unfinished exam. Starting a practice session will replace it. Continue?"),
                     "MosPractice", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             _tick.Stop();
@@ -1407,12 +1407,12 @@ public class ExamPane : UserControl, IExamPane
     void ShowInstructions() =>
         MessageBox.Show(
             L.T("Làm bài trực tiếp trong Excel ở phía trên.\n\n") +
-            L.T("- Overview / Task n, Previous / Next Task: xem đề.\n") +
-            L.T("- Mark Completed, Mark for review: đánh dấu task (hiện trên tab).\n") +
-            L.T("- Grade Project: chấm project hiện tại. Next Project: sang project kế (project cuối: Finish Exam).\n") +
-            L.T("- Summary: xem tổng quan, chuyển project, Finish Exam.\n") +
+            L.T("- Giới thiệu / Câu n, Câu trước / Câu tiếp: xem đề.\n") +
+            L.T("- Đánh dấu xong, Cần xem lại (⚑): đánh dấu câu (hiện trên tab).\n") +
+            L.T("- Chấm điểm: chấm project hiện tại. Project tiếp: sang project kế (project cuối: Kết thúc bài).\n") +
+            L.T("- Tổng quan: xem tiến độ toàn bài, chuyển câu/project, Lưu hoặc Kết thúc bài.\n") +
             L.T("- AA: đổi cỡ chữ.\n\n") +
-            L.T("Chế độ Practice: có Help (hint, solution, kiểm tra task), được chấm lại và làm lại project.\n") +
+            L.T("Chế độ Practice: có Trợ giúp (gợi ý, lời giải, kiểm tra câu), được chấm lại và làm lại project.\n") +
             L.T("Chế độ Test: không có Help; sau khi Grade Project thì project bị khoá, không làm hay chấm lại được."),
             L.T("Hướng dẫn"));
 
@@ -1429,7 +1429,7 @@ public class ExamPane : UserControl, IExamPane
         if (_s == null || _s.TestMode) return;
         if (_s.CurrentTask == null || _mode != Mode.Task)
         {
-            MessageBox.Show(L.T("Hãy chọn một tab Task trước."), "Check this task");
+            MessageBox.Show(L.T("Hãy chọn một tab Câu trước."), "Check this task");
             return;
         }
         try
@@ -1438,7 +1438,7 @@ public class ExamPane : UserControl, IExamPane
             var sb = new StringBuilder();
             sb.AppendLine(_s.CurrentTask.TextL());
             sb.AppendLine();
-            if (r.FullyCorrect) sb.AppendLine(L.P("Đạt - task này đã hoàn thành.", "Correct - this task is complete."));
+            if (r.FullyCorrect) sb.AppendLine(L.P("Đạt - câu này đã hoàn thành.", "Correct - this task is complete."));
             else
             {
                 sb.AppendLine(L.P($"Chưa đạt - đáp ứng {r.Checks.Count(c => c.Passed)}/{r.Checks.Count} tiêu chí:",

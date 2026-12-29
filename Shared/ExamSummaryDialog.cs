@@ -14,8 +14,8 @@ public enum ExamSummaryAction
 /// <summary>
 /// Hộp thoại "Tổng quan tiến độ" (Summary, tách biệt với tab Giới thiệu/Overview của từng project)
 /// dùng chung cho cả Excel-DNA Add-in và CertiLab Desktop (WebView2 dock & WinForms dự phòng).
-/// - Dùng chung 100% dữ liệu từ ExamProgressSummary (ExamProgressTracker).
-/// - Hỗ trợ DPI 100/125/150%, cửa sổ hẹp, Sáng/Tối, Tiếng Việt / Tiếng Anh, đóng bằng nút X hoặc phím Esc.
+/// - Chỉ dùng MỘT thanh tiêu đề gốc của cửa sổ và MỘT nút đóng [X] (kèm phím tắt Esc), cho phép kéo giãn tự do.
+/// - Phần đầu siêu gọn để dành tối đa diện tích cho danh sách: cửa sổ hẹp/thấp (420px) vẫn hiển thị >= 4 câu rõ ràng.
 /// </summary>
 internal sealed class ExamSummaryDialog : Form
 {
@@ -42,7 +42,6 @@ internal sealed class ExamSummaryDialog : Form
     private readonly Color _ink;
     private readonly Color _muted;
     private readonly Color _border;
-    private readonly Color _headerNavy = Color.FromArgb(0x14, 0x21, 0x3D);
 
     private Label _lblTimeMetric = null!;
     private Label _lblSaveStatus = null!;
@@ -91,23 +90,31 @@ internal sealed class ExamSummaryDialog : Form
         foreach (var p in _summary.Projects)
             _expanded[p.ProjectIndex] = p.DefaultExpanded;
 
+        // Single native window title bar + single [X] close button + freely resizable edges/corners (Sizable without Min/Max buttons)
         AutoScaleMode = AutoScaleMode.Dpi;
         KeyPreview = true;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimizeBox = false;
-        MaximizeBox = true;
+        MaximizeBox = false;
+        HelpButton = false;
         BackColor = _bg;
         ForeColor = _ink;
-        Font = new Font("Segoe UI", 9.5f);
+        Font = new Font("Segoe UI", 9.2f);
         Text = _english
-            ? $"Exam Summary — {_summary.ExamTitle}"
-            : $"Tổng quan tiến độ — {_summary.ExamTitle}";
+            ? $"Summary — {_summary.ExamTitle}"
+            : $"Tổng quan — {_summary.ExamTitle}";
+        try
+        {
+            if (!string.IsNullOrEmpty(Environment.ProcessPath))
+                Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath);
+        }
+        catch { }
 
         float s = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
-        MinimumSize = new Size(ScalePx(390, s), ScalePx(440, s));
-        ClientSize = new Size(ScalePx(680, s), ScalePx(540, s));
+        MinimumSize = new Size(ScalePx(360, s), ScalePx(330, s));
+        ClientSize = new Size(ScalePx(640, s), ScalePx(470, s));
 
         BuildUi(s);
 
@@ -118,8 +125,8 @@ internal sealed class ExamSummaryDialog : Form
                 if (IsDisposed) return;
                 try
                 {
-                    var (tl, tv) = _liveTimeProvider();
-                    _lblTimeMetric.Text = $"⏱ {tl}: {tv}";
+                    var (_, tv) = _liveTimeProvider();
+                    _lblTimeMetric.Text = $"⏱ {tv}";
                 }
                 catch { }
             };
@@ -158,14 +165,7 @@ internal sealed class ExamSummaryDialog : Form
 
     private void BuildUi(float s)
     {
-        // 1. Header bar (#14213D + 3px subject accent bar + explicit X button)
-        var header = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = ScalePx(48, s),
-            BackColor = _headerNavy,
-            Padding = new Padding(ScalePx(16, s), 0, ScalePx(10, s), 0)
-        };
+        // Thin 3px subject accent stripe right under the single native window title bar
         var accentStripe = new Panel
         {
             Dock = DockStyle.Top,
@@ -173,51 +173,14 @@ internal sealed class ExamSummaryDialog : Form
             BackColor = _accent
         };
 
-        var btnCloseX = new Button
-        {
-            Text = "✕",
-            Dock = DockStyle.Right,
-            Width = ScalePx(36, s),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = _headerNavy,
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
-            Cursor = Cursors.Hand,
-            TabStop = false,
-            UseMnemonic = false
-        };
-        btnCloseX.FlatAppearance.BorderSize = 0;
-        btnCloseX.FlatAppearance.MouseOverBackColor = Color.FromArgb(0xC5, 0x0F, 0x1F);
-        btnCloseX.Click += (_, _) =>
-        {
-            ActionTaken = ExamSummaryAction.None;
-            DialogResult = DialogResult.Cancel;
-            Close();
-        };
-
-        var lblHeaderTitle = new Label
-        {
-            Dock = DockStyle.Fill,
-            Text = _english
-                ? $"Exam Progress Summary · {_summary.ExamTitle}"
-                : $"Tổng quan tiến độ · {_summary.ExamTitle}",
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true,
-            UseMnemonic = false
-        };
-        header.Controls.Add(lblHeaderTitle);
-        header.Controls.Add(btnCloseX);
-
-        // 2. Top Metrics + Filter section (responsive wrapping for narrow windows)
+        // Compact top summary + filter strip (~56px logical, fits 2 tight rows even at 420px width)
         var topStatsHost = new Panel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = _surface,
-            Padding = new Padding(ScalePx(14, s), ScalePx(10, s), ScalePx(14, s), ScalePx(8, s))
+            Padding = new Padding(ScalePx(10, s), ScalePx(6, s), ScalePx(10, s), ScalePx(5, s))
         };
         topStatsHost.Paint += (_, e) =>
         {
@@ -236,30 +199,30 @@ internal sealed class ExamSummaryDialog : Form
 
         var chipDone = MakeMetricChip(
             _english
-                ? $"✓ Completed (exam): {_summary.CompletedTasks}/{_summary.TotalTasks}"
-                : $"✓ Đã xong (cả bài): {_summary.CompletedTasks}/{_summary.TotalTasks}",
+                ? $"✓ Done: {_summary.CompletedTasks}/{_summary.TotalTasks}"
+                : $"✓ Đã xong: {_summary.CompletedTasks}/{_summary.TotalTasks}",
             _isDark ? Color.FromArgb(0x16, 0x3B, 0x2B) : Color.FromArgb(0xE8, 0xF5, 0xEE),
             _isDark ? Color.FromArgb(0x6E, 0xE7, 0xB7) : Color.FromArgb(0x10, 0x7C, 0x41),
             s);
 
         var chipReview = MakeMetricChip(
             _english
-                ? $"⚑ For review: {_summary.ReviewTasks}"
-                : $"⚑ Cần xem lại: {_summary.ReviewTasks}",
+                ? $"⚑ Review: {_summary.ReviewTasks}"
+                : $"⚑ Xem lại: {_summary.ReviewTasks}",
             _isDark ? Color.FromArgb(0x45, 0x2E, 0x11) : Color.FromArgb(0xFE, 0xF3, 0xC7),
             _isDark ? Color.FromArgb(0xFC, 0xD3, 0x4D) : Color.FromArgb(0xB4, 0x53, 0x09),
             s);
 
         var chipUnviewed = MakeMetricChip(
             _english
-                ? $"○ Not viewed: {_summary.UnviewedTasks}"
+                ? $"○ Unviewed: {_summary.UnviewedTasks}"
                 : $"○ Chưa xem: {_summary.UnviewedTasks}",
             _surfaceSubtle,
             _ink,
             s);
 
         _lblTimeMetric = MakeMetricChip(
-            $"⏱ {_summary.TimeLabel}: {_summary.TimeValue}",
+            $"⏱ {_summary.TimeValue}",
             _accentSoft,
             _isDark ? Color.White : _accent,
             s);
@@ -272,7 +235,7 @@ internal sealed class ExamSummaryDialog : Form
             AutoSize = true,
             WrapContents = true,
             BackColor = _surface,
-            Padding = new Padding(0, ScalePx(6, s), 0, 0),
+            Padding = new Padding(0, ScalePx(3, s), 0, 0),
             Margin = new Padding(0)
         };
         var lblFilter = new Label
@@ -280,8 +243,8 @@ internal sealed class ExamSummaryDialog : Form
             AutoSize = true,
             Text = _english ? "Filter:" : "Lọc:",
             ForeColor = _muted,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            Margin = new Padding(0, ScalePx(6, s), ScalePx(8, s), ScalePx(2, s)),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Margin = new Padding(0, ScalePx(4, s), ScalePx(6, s), ScalePx(1, s)),
             UseMnemonic = false
         };
         _btnFilterAll = MakeFilterButton(
@@ -298,37 +261,28 @@ internal sealed class ExamSummaryDialog : Form
 
         topStatsHost.Controls.Add(filterFlow);
         topStatsHost.Controls.Add(metricsFlow);
-        Resize += (_, _) =>
+        void SyncTopWidth()
         {
-            int innerW = Math.Max(ScalePx(260, s), ClientSize.Width - ScalePx(28, s));
+            int innerW = Math.Max(ScalePx(220, s), ClientSize.Width - ScalePx(20, s));
             metricsFlow.MaximumSize = new Size(innerW, 0);
             filterFlow.MaximumSize = new Size(innerW, 0);
-        };
+        }
+        Resize += (_, _) => SyncTopWidth();
+        SyncTopWidth();
 
-        // 3. Footer bar (Close, Save status, Save, Finish Exam)
+        // Compact Footer bar (42px logical: Esc hint / Save status on left, Save & Finish Exam on right — no 2nd close button!)
         var footer = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = ScalePx(52, s),
+            Height = ScalePx(42, s),
             BackColor = _surface,
-            Padding = new Padding(ScalePx(14, s), ScalePx(8, s), ScalePx(14, s), ScalePx(8, s))
+            Padding = new Padding(ScalePx(10, s), ScalePx(6, s), ScalePx(10, s), ScalePx(6, s))
         };
         footer.Paint += (_, e) =>
         {
             using var pen = new Pen(_border, 1f);
             e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
         };
-
-        var btnClose = MakeActionButton(
-            _english ? "Close (Esc)" : "Đóng (Esc)",
-            primary: false, s,
-            () =>
-            {
-                ActionTaken = ExamSummaryAction.None;
-                DialogResult = DialogResult.Cancel;
-                Close();
-            });
-        btnClose.Dock = DockStyle.Left;
 
         var rightBtns = new FlowLayoutPanel
         {
@@ -344,7 +298,7 @@ internal sealed class ExamSummaryDialog : Form
             _english ? "Save" : "Lưu",
             primary: false, s,
             HandleSaveClick);
-        btnSave.Margin = new Padding(0, 0, ScalePx(8, s), 0);
+        btnSave.Margin = new Padding(0, 0, ScalePx(6, s), 0);
 
         var btnFinish = MakeActionButton(
             _english ? "Finish Exam" : "Kết thúc bài",
@@ -358,20 +312,19 @@ internal sealed class ExamSummaryDialog : Form
         _lblSaveStatus = new Label
         {
             Dock = DockStyle.Fill,
-            Text = "",
-            ForeColor = _isDark ? Color.FromArgb(0x6E, 0xE7, 0xB7) : Color.FromArgb(0x10, 0x7C, 0x41),
-            Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+            Text = _english ? "Esc to return to current task" : "Nhấn Esc để quay lại câu đang làm",
+            ForeColor = _muted,
+            Font = new Font("Segoe UI", 8.3f, FontStyle.Regular),
             TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(ScalePx(10, s), 0, ScalePx(8, s), 0),
+            Padding = new Padding(0, 0, ScalePx(6, s), 0),
             AutoEllipsis = true,
             UseMnemonic = false
         };
 
         footer.Controls.Add(_lblSaveStatus);
         footer.Controls.Add(rightBtns);
-        footer.Controls.Add(btnClose);
 
-        // 4. Collapsible Project & Task List Canvas
+        // Collapsible Project & Task List Canvas (gets maximum vertical room)
         _canvas = new SummaryListCanvas(this, s)
         {
             Dock = DockStyle.Fill,
@@ -382,7 +335,6 @@ internal sealed class ExamSummaryDialog : Form
         Controls.Add(footer);
         Controls.Add(topStatsHost);
         Controls.Add(accentStripe);
-        Controls.Add(header);
 
         UpdateFilterButtonStyles();
         _canvas.RebuildLayout();
@@ -394,9 +346,9 @@ internal sealed class ExamSummaryDialog : Form
         Text = text,
         BackColor = back,
         ForeColor = fore,
-        Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-        Padding = new Padding(ScalePx(9, s), ScalePx(4, s), ScalePx(9, s), ScalePx(4, s)),
-        Margin = new Padding(0, 0, ScalePx(6, s), ScalePx(4, s)),
+        Font = new Font("Segoe UI", 8.4f, FontStyle.Bold),
+        Padding = new Padding(ScalePx(7, s), ScalePx(2, s), ScalePx(7, s), ScalePx(2, s)),
+        Margin = new Padding(0, 0, ScalePx(5, s), ScalePx(2, s)),
         UseMnemonic = false
     };
 
@@ -406,11 +358,11 @@ internal sealed class ExamSummaryDialog : Form
         {
             Text = text,
             AutoSize = true,
-            Height = ScalePx(28, s),
+            Height = ScalePx(24, s),
             FlatStyle = FlatStyle.Flat,
-            Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-            Padding = new Padding(ScalePx(8, s), 0, ScalePx(8, s), 0),
-            Margin = new Padding(0, 0, ScalePx(6, s), ScalePx(2, s)),
+            Font = new Font("Segoe UI", 8.4f, FontStyle.Bold),
+            Padding = new Padding(ScalePx(7, s), 0, ScalePx(7, s), 0),
+            Margin = new Padding(0, 0, ScalePx(5, s), ScalePx(1, s)),
             Cursor = Cursors.Hand,
             UseMnemonic = false
         };
@@ -425,13 +377,13 @@ internal sealed class ExamSummaryDialog : Form
         {
             Text = text,
             AutoSize = true,
-            MinimumSize = new Size(ScalePx(92, s), ScalePx(34, s)),
-            Height = ScalePx(34, s),
+            MinimumSize = new Size(ScalePx(78, s), ScalePx(29, s)),
+            Height = ScalePx(29, s),
             FlatStyle = FlatStyle.Flat,
             BackColor = primary ? _accent : _surfaceSubtle,
             ForeColor = primary ? Color.White : _ink,
-            Font = new Font("Segoe UI", 9.2f, FontStyle.Bold),
-            Padding = new Padding(ScalePx(12, s), 0, ScalePx(12, s), 0),
+            Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+            Padding = new Padding(ScalePx(10, s), 0, ScalePx(10, s), 0),
             Cursor = Cursors.Hand,
             UseMnemonic = false
         };
@@ -476,6 +428,8 @@ internal sealed class ExamSummaryDialog : Form
         try
         {
             var note = _onSaveRequested?.Invoke();
+            _lblSaveStatus.ForeColor = _isDark ? Color.FromArgb(0x6E, 0xE7, 0xB7) : Color.FromArgb(0x10, 0x7C, 0x41);
+            _lblSaveStatus.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             _lblSaveStatus.Text = !string.IsNullOrWhiteSpace(note)
                 ? note!
                 : (_english ? $"✓ Saved ({DateTime.Now:HH:mm:ss})" : $"✓ Đã lưu ({DateTime.Now:HH:mm:ss})");
@@ -538,6 +492,14 @@ internal sealed class ExamSummaryDialog : Form
         Close();
     }
 
+    /// <summary>Đếm số dòng câu hỏi đang hiển thị trọn vẹn trong vùng danh sách mà không cần cuộn (dùng cho self-test).</summary>
+    public int CountFullyVisibleTaskRows()
+    {
+        PerformLayout();
+        _canvas.RebuildLayout();
+        return _canvas.CountFullyVisibleTaskRows();
+    }
+
     /// <summary>Hỗ trợ chụp ảnh kiểm thử giao diện ở mọi kích thước / DPI / ngôn ngữ.</summary>
     public void SaveProofScreenshot(string outputPath)
     {
@@ -568,7 +530,7 @@ internal sealed class ExamSummaryDialog : Form
     }
 
     // -------------------------------------------------------------------------
-    // Double-buffered owner-drawn scrollable project/task list (zero DPI clipping)
+    // Double-buffered owner-drawn scrollable project/task list (compact & crisp)
     // -------------------------------------------------------------------------
     private sealed class SummaryListCanvas : Panel
     {
@@ -592,6 +554,20 @@ internal sealed class ExamSummaryDialog : Form
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
+        public int CountFullyVisibleTaskRows()
+        {
+            int viewH = ClientSize.Height;
+            int scrollY = -AutoScrollPosition.Y;
+            int count = 0;
+            foreach (var r in _rows)
+            {
+                if (r.IsProjectHeader || r.Task == null) continue;
+                if (r.Bounds.Top >= scrollY && r.Bounds.Bottom <= scrollY + viewH)
+                    count++;
+            }
+            return count;
+        }
+
         protected override void OnResize(EventArgs eventargs)
         {
             base.OnResize(eventargs);
@@ -613,12 +589,12 @@ internal sealed class ExamSummaryDialog : Form
         public void RebuildLayout()
         {
             _rows.Clear();
-            int pad = ScalePx(14, _scale);
-            int availW = Math.Max(ScalePx(240, _scale), ClientSize.Width - pad * 2);
+            int pad = ScalePx(8, _scale);
+            int availW = Math.Max(ScalePx(220, _scale), ClientSize.Width - pad * 2);
             int y = pad;
-            int projH = ScalePx(40, _scale);
-            int taskH = ScalePx(38, _scale);
-            int gapProj = ScalePx(10, _scale);
+            int projH = ScalePx(31, _scale);
+            int taskH = ScalePx(29, _scale);
+            int gapProj = ScalePx(5, _scale);
 
             foreach (var p in _owner._summary.Projects)
             {
@@ -712,17 +688,17 @@ internal sealed class ExamSummaryDialog : Form
                 TextRenderer.DrawText(
                     g,
                     emptyTxt,
-                    new Font("Segoe UI", 9.5f),
-                    new Rectangle(0, ScalePx(40, _scale), ClientSize.Width, ScalePx(40, _scale)),
+                    new Font("Segoe UI", 9f),
+                    new Rectangle(0, ScalePx(28, _scale), ClientSize.Width, ScalePx(36, _scale)),
                     _owner._muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 return;
             }
 
-            using var fontProj = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-            using var fontBadge = new Font("Segoe UI", 8.3f, FontStyle.Bold);
-            using var fontTaskNum = new Font("Segoe UI", 9f, FontStyle.Bold);
-            using var fontTask = new Font("Segoe UI", 9f, FontStyle.Regular);
+            using var fontProj = new Font("Segoe UI", 9f, FontStyle.Bold);
+            using var fontBadge = new Font("Segoe UI", 8f, FontStyle.Bold);
+            using var fontTaskNum = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+            using var fontTask = new Font("Segoe UI", 8.8f, FontStyle.Regular);
             using var borderPen = new Pen(_owner._border, 1f);
 
             for (int i = 0; i < _rows.Count; i++)
@@ -759,11 +735,10 @@ internal sealed class ExamSummaryDialog : Form
                 g.FillRectangle(accBr, r.X, r.Y, Math.Max(3, ScalePx(4, _scale)), r.Height);
             }
 
-            // Vector chevron (no font/emoji fallback issues)
-            int cx = r.X + ScalePx(16, _scale);
+            int cx = r.X + ScalePx(13, _scale);
             int cy = r.Y + r.Height / 2;
             int cs = ScalePx(4, _scale);
-            using (var chevPen = new Pen(_owner._ink, Math.Max(1.6f, 1.6f * _scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var chevPen = new Pen(_owner._ink, Math.Max(1.5f, 1.5f * _scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
             {
                 if (exp)
                     g.DrawLines(chevPen, new[] { new Point(cx - cs, cy - cs / 2), new Point(cx, cy + cs / 2 + 1), new Point(cx + cs, cy - cs / 2) });
@@ -771,11 +746,10 @@ internal sealed class ExamSummaryDialog : Form
                     g.DrawLines(chevPen, new[] { new Point(cx - cs / 2, cy - cs), new Point(cx + cs / 2 + 1, cy), new Point(cx - cs / 2, cy + cs) });
             }
 
-            // Right progress badge
             var badgeSize = TextRenderer.MeasureText(g, p.ProgressBadgeText, fontBadge, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            int badgeW = badgeSize.Width + ScalePx(16, _scale);
-            int badgeH = ScalePx(22, _scale);
-            var badgeRect = new Rectangle(r.Right - badgeW - ScalePx(10, _scale), r.Y + (r.Height - badgeH) / 2, badgeW, badgeH);
+            int badgeW = badgeSize.Width + ScalePx(12, _scale);
+            int badgeH = ScalePx(19, _scale);
+            var badgeRect = new Rectangle(r.Right - badgeW - ScalePx(8, _scale), r.Y + (r.Height - badgeH) / 2, badgeW, badgeH);
             Color badgeBg = p.CompletedTasks == p.TotalTasks && p.TotalTasks > 0
                 ? (_owner._isDark ? Color.FromArgb(0x16, 0x3B, 0x2B) : Color.FromArgb(0xE8, 0xF5, 0xEE))
                 : _owner._surfaceSubtle;
@@ -788,10 +762,9 @@ internal sealed class ExamSummaryDialog : Form
                 g, p.ProgressBadgeText, fontBadge, badgeRect, badgeFg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            // Project title on left (truncates cleanly when window is narrow)
-            int titleX = r.X + ScalePx(30, _scale);
-            int titleMaxW = Math.Max(ScalePx(60, _scale), badgeRect.Left - titleX - ScalePx(8, _scale));
-            var curSuffix = p.IsCurrentProject ? (_owner._english ? "  (Current)" : "  (Đang mở)") : "";
+            int titleX = r.X + ScalePx(25, _scale);
+            int titleMaxW = Math.Max(ScalePx(50, _scale), badgeRect.Left - titleX - ScalePx(6, _scale));
+            var curSuffix = p.IsCurrentProject ? (_owner._english ? " (Current)" : " (Đang mở)") : "";
             var titleRect = new Rectangle(titleX, r.Y, titleMaxW, r.Height);
             TextRenderer.DrawText(
                 g, p.HeaderTitle + curSuffix, fontProj, titleRect, _owner._ink,
@@ -823,12 +796,11 @@ internal sealed class ExamSummaryDialog : Form
                 g.FillRectangle(curBar, r.X, r.Y, Math.Max(3, ScalePx(4, _scale)), r.Height);
             }
 
-            // Right-side status badge (ALWAYS symbol + text, never color alone!)
             var statusFull = $"{t.StatusSymbol} {t.StatusLabel}";
             var stMeasure = TextRenderer.MeasureText(g, statusFull, fontBadge, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            int stW = stMeasure.Width + ScalePx(16, _scale);
-            int stH = ScalePx(22, _scale);
-            var stRect = new Rectangle(r.Right - stW - ScalePx(10, _scale), r.Y + (r.Height - stH) / 2, stW, stH);
+            int stW = stMeasure.Width + ScalePx(12, _scale);
+            int stH = ScalePx(19, _scale);
+            var stRect = new Rectangle(r.Right - stW - ScalePx(8, _scale), r.Y + (r.Height - stH) / 2, stW, stH);
 
             var (stBg, stFg) = GetStatusColors(t);
             using (var sbr = new SolidBrush(stBg))
@@ -837,14 +809,13 @@ internal sealed class ExamSummaryDialog : Form
                 g, statusFull, fontBadge, stRect, stFg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            int rightLimit = stRect.Left - ScalePx(8, _scale);
+            int rightLimit = stRect.Left - ScalePx(6, _scale);
 
-            // Optional "▶ Đang làm / ▶ Current" pill right next to status badge
             if (t.IsCurrentTask && !string.IsNullOrEmpty(t.CurrentBadgeText))
             {
                 var curM = TextRenderer.MeasureText(g, t.CurrentBadgeText, fontBadge, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                int curW = curM.Width + ScalePx(14, _scale);
-                if (rightLimit - curW > r.X + ScalePx(110, _scale))
+                int curW = curM.Width + ScalePx(10, _scale);
+                if (rightLimit - curW > r.X + ScalePx(95, _scale))
                 {
                     var curRect = new Rectangle(rightLimit - curW, r.Y + (r.Height - stH) / 2, curW, stH);
                     using (var cbr = new SolidBrush(_owner._accent))
@@ -852,21 +823,20 @@ internal sealed class ExamSummaryDialog : Form
                     TextRenderer.DrawText(
                         g, t.CurrentBadgeText, fontBadge, curRect, Color.White,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                    rightLimit = curRect.Left - ScalePx(8, _scale);
+                    rightLimit = curRect.Left - ScalePx(6, _scale);
                 }
             }
 
-            // Left: Task number + title
-            int leftX = r.X + ScalePx(20, _scale);
-            var numText = t.NumberLabel + ":";
+            int leftX = r.X + ScalePx(16, _scale);
+            var numText = (t.IsCurrentTask && rightLimit <= r.X + ScalePx(160, _scale) ? "▶ " : "") + t.NumberLabel + ":";
             var numM = TextRenderer.MeasureText(g, numText, fontTaskNum, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            var numRect = new Rectangle(leftX, r.Y, numM.Width + ScalePx(6, _scale), r.Height);
+            var numRect = new Rectangle(leftX, r.Y, numM.Width + ScalePx(4, _scale), r.Height);
             TextRenderer.DrawText(
                 g, numText, fontTaskNum, numRect, t.IsCurrentTask ? _owner._accent : _owner._ink,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            int descX = numRect.Right + ScalePx(4, _scale);
-            int descW = Math.Max(ScalePx(30, _scale), rightLimit - descX);
+            int descX = numRect.Right + ScalePx(3, _scale);
+            int descW = Math.Max(ScalePx(24, _scale), rightLimit - descX);
             var descRect = new Rectangle(descX, r.Y, descW, r.Height);
             TextRenderer.DrawText(
                 g, t.DisplayTitle, fontTask, descRect, _owner._ink,
