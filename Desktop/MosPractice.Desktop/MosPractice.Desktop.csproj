@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>MosPractice.Desktop</AssemblyName>
     <RootNamespace>MosPractice.Desktop</RootNamespace>
+    <ApplicationIcon>..\..\Installer\certilab.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>

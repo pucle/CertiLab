@@ -43,6 +43,7 @@ public sealed class CertiLabWebHomeForm : Form
         _auth = SecureAuthStore.Load();
 
         Text = $"{AppBrand.Name} v{UpdateService.CurrentVersion} — {AppBrand.TaglineVi}";
+        try { if (!string.IsNullOrEmpty(Environment.ProcessPath)) Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath); } catch { }
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(960, 640);
         Size = new Size(1180, 740);

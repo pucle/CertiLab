@@ -547,5 +547,20 @@ def test_inno_setup_script_valid_code_comments_and_excel_registration():
     )
     assert prereq_ps1.exists(), f"Missing bundled prerequisite helper script: {prereq_ps1}"
 
+    # 4. Brand icon wired into Inno Setup and both Windows .csproj executables
+    ico_path = repo_root / "Installer" / "certilab.ico"
+    assert ico_path.exists() and ico_path.stat().st_size > 1000, f"Missing valid brand icon: {ico_path}"
+    assert "SetupIconFile=certilab.ico" in iss_path.read_text(encoding="utf-8"), (
+        "CertiLab.iss must set SetupIconFile=certilab.ico"
+    )
+    for csproj_rel in (
+        "Desktop/MosPractice.Desktop/MosPractice.Desktop.csproj",
+        "Desktop/MosPractice.Setup/MosPractice.Setup.csproj",
+    ):
+        cs_txt = (repo_root / csproj_rel).read_text(encoding="utf-8")
+        assert r"<ApplicationIcon>..\..\Installer\certilab.ico</ApplicationIcon>" in cs_txt, (
+            f"{csproj_rel} must embed Installer\\certilab.ico via <ApplicationIcon>"
+        )
+
 
 

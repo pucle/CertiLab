@@ -193,6 +193,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         LoadSavedHeightPreference();
 
         Text = $"{AppBrand.Name} v{UpdateService.CurrentVersion} — Bảng thi MOS";
+        try { if (!string.IsNullOrEmpty(Environment.ProcessPath)) Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath); } catch { }
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = true;
         TopMost = true;

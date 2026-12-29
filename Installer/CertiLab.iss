@@ -45,6 +45,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=auto
 UninstallDisplayName={#MyAppName} v{#MyAppVersion}
 UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupIconFile=certilab.ico
 VersionInfoVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=CertiLab Setup - MOS Practice & Exam Simulation Platform
