@@ -39,6 +39,8 @@ public class Session
     /// <summary>-1 = tab Overview, &gt;= 0 = chỉ số task.</summary>
     public int TaskIndex { get; set; } = -1;
     public ProjectResult?[] Results { get; private set; } = Array.Empty<ProjectResult?>();
+    /// <summary>Task đã được người học mở xem.</summary>
+    public HashSet<string> Viewed { get; private set; } = new();
     /// <summary>Task được đánh dấu "Mark for review".</summary>
     public HashSet<string> Flagged { get; private set; } = new();
     /// <summary>Task được đánh dấu "Mark Completed".</summary>
@@ -50,6 +52,19 @@ public class Session
 
     public ProjectDef Project => Exam.Projects[ProjectIndex];
     public TaskDef? CurrentTask => TaskIndex >= 0 && TaskIndex < Project.Tasks.Count ? Project.Tasks[TaskIndex] : null;
+    public string TaskKey(int projIdx, int taskIdx) => ExamProgressTracker.MakeTaskKey(Exam, projIdx, taskIdx);
+    public string CurrentTaskKey => TaskIndex >= 0 && TaskIndex < Project.Tasks.Count ? TaskKey(ProjectIndex, TaskIndex) : "";
+
+    public void SelectTaskDirect(int taskIdx)
+    {
+        TaskIndex = Math.Clamp(taskIdx, -1, Project.Tasks.Count - 1);
+        if (TaskIndex >= 0)
+        {
+            var k = CurrentTaskKey;
+            if (!string.IsNullOrEmpty(k)) Viewed.Add(k);
+        }
+        SaveState(true);
+    }
     public TimeSpan Remaining => EndTime - DateTime.Now;
     /// <summary>Test mode: project hiện tại đã chấm nên không được sửa/chấm lại.</summary>
     public bool IsLocked => Locking && Results[ProjectIndex] != null;
@@ -158,14 +173,15 @@ public class Session
         Results = new ProjectResult?[Exam.Projects.Count];
         for (int i = 0; i < Results.Length && i < st.Results.Count; i++)
             Results[i] = FromDto(Exam.Projects[i], st.Results[i]);
-        Completed = new HashSet<string>(st.Completed);
-        Flagged = new HashSet<string>(st.Flagged);
+        ProjectIndex = Math.Clamp(st.ProjectIndex, 0, Exam.Projects.Count - 1);
+        TaskIndex = st.TaskIndex;
+        Completed = ExamProgressTracker.NormalizeKeys(Exam, st.Completed);
+        Flagged = ExamProgressTracker.NormalizeKeys(Exam, st.Flagged);
+        Viewed = ExamProgressTracker.InferViewedKeys(Exam, st.Viewed, Completed, Flagged, st.TaskSeconds, ProjectIndex, TaskIndex);
         TaskSeconds = new Dictionary<string, double>(st.TaskSeconds);
         HintsUsed = new Dictionary<string, int>(st.HintsUsed);
         foreach (var kv in TaskSeconds) _statSeconds[kv.Key] = kv.Value;     // đã ghi thống kê (nếu có) tới thời điểm này
         foreach (var kv in HintsUsed) _statHints[kv.Key] = kv.Value;
-        ProjectIndex = Math.Clamp(st.ProjectIndex, 0, Exam.Projects.Count - 1);
-        TaskIndex = st.TaskIndex;
         EndTime = Assignment ? DateTime.Now.AddYears(5) : DateTime.Now.AddSeconds(Math.Max(5, st.RemainingSeconds));
 
         // chọn bản mới nhất của project đang làm (bản tự lưu nếu mới hơn)
@@ -305,7 +321,12 @@ public class Session
         if (dt <= 0 || dt > 5) return;     // bỏ khoảng trống dài (máy ngủ, khung đề bị ẩn)
         _active += dt;
         var t = CurrentTask;
-        if (onTask && t != null) TaskSeconds[t.Id] = TaskSeconds.GetValueOrDefault(t.Id) + dt;
+        if (onTask && t != null)
+        {
+            TaskSeconds[t.Id] = TaskSeconds.GetValueOrDefault(t.Id) + dt;
+            var ck = CurrentTaskKey;
+            if (!string.IsNullOrEmpty(ck)) Viewed.Add(ck);
+        }
     }
 
     public void UseHint(string taskId) => HintsUsed[taskId] = HintsUsed.GetValueOrDefault(taskId) + 1;
@@ -353,6 +374,7 @@ public class Session
                 ProjectIndex = ProjectIndex,
                 TaskIndex = TaskIndex,
                 OpenPaths = _openPath.ToList(),
+                Viewed = Viewed.ToList(),
                 Completed = Completed.ToList(),
                 Flagged = Flagged.ToList(),
                 Results = Results.Select(ToDto).ToList(),

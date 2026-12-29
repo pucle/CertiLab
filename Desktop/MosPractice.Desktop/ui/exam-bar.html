@@ -180,7 +180,8 @@
       </div>
       <div class="clock" id="clockLbl">00:00:00</div>
       <div class="top-right">
-        <button class="icon-btn" onclick="send('reset')">Làm lại</button>
+        <button class="icon-btn" id="btnSummary" title="Xem bảng Tổng quan tiến độ cả bài (Summary)" onclick="send('summary')">Tổng quan</button>
+        <button class="icon-btn" id="btnResetTop" onclick="send('reset')">Làm lại</button>
         <button class="btn-submit" id="btnSubmit" onclick="send('submit')">Nộp bài</button>
         <div class="menu-wrap">
           <button class="icon-btn" id="btnMore" title="Tùy chọn khác" onclick="toggleMore(event)">⋯</button>
@@ -274,11 +275,16 @@
       document.getElementById('hintBox').textContent = s.hintText || 'Chưa có gợi ý cho câu này.';
       if (!s.hintOpen) document.getElementById('hintBox').classList.remove('show');
 
+      const isEn = s.lang === 'en';
       const isTesting = String(s.mode || '').toLowerCase() === 'testing';
+      const btnSum = document.getElementById('btnSummary');
+      if (btnSum) btnSum.textContent = s.summaryBtnLabel || (isEn ? 'Summary' : 'Tổng quan');
+      const btnRst = document.getElementById('btnResetTop');
+      if (btnRst) btnRst.textContent = isEn ? 'Restart' : 'Làm lại';
       const btnSub = document.getElementById('btnSubmit');
       if (btnSub) {
         btnSub.disabled = !!s.isSubmitting;
-        btnSub.textContent = s.isSubmitting ? 'Đang nộp...' : 'Nộp bài';
+        btnSub.textContent = s.isSubmitting ? (isEn ? 'Submitting...' : 'Đang nộp...') : (isEn ? 'Submit' : 'Nộp bài');
       }
       document.getElementById('btnCheck').style.display = isTesting ? 'none' : 'inline-flex';
       document.getElementById('btnHint').style.display = isTesting ? 'none' : 'inline-flex';

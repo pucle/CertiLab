@@ -27,6 +27,7 @@ public sealed class RecoveryManifest
     public int ActiveTab { get; set; } = 1;
     public int ElapsedSeconds { get; set; }
     public int RemainingSeconds { get; set; }
+    public string[] ViewedTasks { get; set; } = Array.Empty<string>();
     public string[] FlaggedTasks { get; set; } = Array.Empty<string>();
     public string[] DoneTasks { get; set; } = Array.Empty<string>();
     public string[] SkippedTasks { get; set; } = Array.Empty<string>();

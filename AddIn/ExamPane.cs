@@ -323,7 +323,9 @@ public class ExamPane : UserControl, IExamPane
         if (Session.Active != null)
         {
             _s = Session.Active;
-            _mode = Mode.Overview;
+            _mode = _s.TaskIndex >= 0 ? Mode.Task : Mode.Overview;
+            if (_s.TaskIndex >= 0 && !string.IsNullOrEmpty(_s.CurrentTaskKey))
+                _s.Viewed.Add(_s.CurrentTaskKey);
             _tick.Start();
         }
         Render();
@@ -840,8 +842,9 @@ public class ExamPane : UserControl, IExamPane
             return;
         }
 
-        int doneCount = _s.Project.Tasks.Count(t => _s.Completed.Contains(t.Id));
-        _projLabel.Text = $"Project {_s.ProjectIndex + 1} / {_s.Exam.Projects.Count}   ·   {L.P("Hoàn thành", "Completed")} {doneCount}/{_s.Project.Tasks.Count}";
+        var progSummary = BuildCurrentProgressSummary();
+        _projLabel.Text = $"Project {_s.ProjectIndex + 1} / {_s.Exam.Projects.Count}   ·   {ExamProgressTracker.FormatHeaderProgressLabel(progSummary, Loc.English)}";
+        _summaryBtn.Text = $"{L.P("Tổng quan", "Summary")} ({progSummary.CompletedTasks}/{progSummary.TotalTasks})";
         RebuildTabs();
         if (_mode == Mode.Summary) RebuildSummaryNav();
 
@@ -856,10 +859,11 @@ public class ExamPane : UserControl, IExamPane
         _projBtn.Text = lastProject ? L.P("Kết thúc bài", "Finish Exam") : L.P("Project tiếp", "Next Project");
 
         var task = _s.CurrentTask;
-        _completeBtn.Text = task != null && _s.Completed.Contains(task.Id)
+        var curKey = _s.CurrentTaskKey;
+        _completeBtn.Text = task != null && !string.IsNullOrEmpty(curKey) && _s.Completed.Contains(curKey)
             ? L.P("Đã xong ✓", "Completed ✓")
             : L.P("Đánh dấu xong", "Mark Completed");
-        _reviewBtn.Text = task != null && _s.Flagged.Contains(task.Id)
+        _reviewBtn.Text = task != null && !string.IsNullOrEmpty(curKey) && _s.Flagged.Contains(curKey)
             ? L.P("Xem lại ★", "Flagged ★")
             : L.P("Cần xem lại", "Mark for review");
 
@@ -874,19 +878,56 @@ public class ExamPane : UserControl, IExamPane
         _s.SaveState();
     }
 
+    (string Label, string Value) GetLiveTimeLabelAndValue()
+    {
+        if (_s == null) return (L.P("Thời gian", "Time"), "00:00:00");
+        if (_s.Assignment)
+        {
+            var spent = TimeSpan.FromSeconds(_s.ActiveSeconds);
+            return (
+                L.P("Thời gian đã làm", "Time spent"),
+                $"{(int)spent.TotalHours:00}:{spent.Minutes:00}:{spent.Seconds:00}");
+        }
+        var left = _s.Remaining < TimeSpan.Zero ? TimeSpan.Zero : _s.Remaining;
+        return (
+            L.P("Thời gian còn lại", "Time remaining"),
+            $"{(int)left.TotalHours:00}:{left.Minutes:00}:{left.Seconds:00}");
+    }
+
+    ExamProgressSummary BuildCurrentProgressSummary()
+    {
+        var s = _s!;
+        var (timeLbl, timeVal) = GetLiveTimeLabelAndValue();
+        var lockedList = Enumerable.Range(0, s.Exam.Projects.Count)
+            .Select(i => s.Locking && s.Results[i] != null)
+            .ToArray();
+        int activeTaskIdx = _mode == Mode.Task ? s.TaskIndex : -1;
+        return ExamProgressTracker.BuildSummary(
+            s.Exam,
+            s.ProjectIndex,
+            activeTaskIdx,
+            s.Viewed,
+            s.Completed,
+            s.Flagged,
+            timeLbl,
+            timeVal,
+            Loc.English,
+            lockedList);
+    }
+
     void RebuildTabs()
     {
         if (_s == null) return;
         _tabs.SuspendLayout();
         _tabs.Controls.Clear();
-        _tabs.Controls.Add(MakeTab(L.P("Tổng quan", "Overview"), _mode == Mode.Overview, () => SelectTab(-1)));
+        _tabs.Controls.Add(MakeTab(L.P("Giới thiệu", "Overview"), _mode == Mode.Overview, () => SelectTab(-1)));
         for (int i = 0; i < _s.Project.Tasks.Count; i++)
         {
             int idx = i;
-            var task = _s.Project.Tasks[i];
+            var tKey = _s.TaskKey(_s.ProjectIndex, i);
             var label = $"Task {i + 1}";
-            if (_s.Completed.Contains(task.Id)) label += " ✓";
-            if (_s.Flagged.Contains(task.Id)) label += " ★";
+            if (_s.Completed.Contains(tKey)) label += " ✓";
+            if (_s.Flagged.Contains(tKey)) label += " ★";
             _tabs.Controls.Add(MakeTab(label, _mode == Mode.Task && _s.TaskIndex == i, () => SelectTab(idx)));
         }
         _tabs.ResumeLayout(true);
@@ -914,7 +955,7 @@ public class ExamPane : UserControl, IExamPane
     void SelectTab(int idx)
     {
         if (_s == null) return;
-        _s.TaskIndex = idx;
+        _s.SelectTaskDirect(idx);
         _mode = idx < 0 ? Mode.Overview : Mode.Task;
         Render();
     }
@@ -929,38 +970,18 @@ public class ExamPane : UserControl, IExamPane
 
     string SummaryText()
     {
-        var s = _s!;
+        var sum = BuildCurrentProgressSummary();
         var sb = new StringBuilder();
-        var left = s.Remaining < TimeSpan.Zero ? TimeSpan.Zero : s.Remaining;
-        if (s.Assignment)
-        {
-            var spent = TimeSpan.FromSeconds(s.ActiveSeconds);
-            sb.AppendLine(L.P($"Chế độ: Bài tập ({s.Student.Name} - {s.Student.Id})   -   Thời gian đã làm: {(int)spent.TotalHours:00}:{spent.Minutes:00}:{spent.Seconds:00} (không giới hạn)",
-                              $"Mode: Assignment ({s.Student.Name} - {s.Student.Id})   -   Time spent: {(int)spent.TotalHours:00}:{spent.Minutes:00}:{spent.Seconds:00} (no time limit)"));
-            sb.AppendLine(L.P("Không gợi ý. Bạn có thể chấm lại nhiều lần; khi xong chọn Kết thúc bài để nộp.",
-                              "No hints. You can grade each project as often as you like; when you finish, select Finish Exam to submit."));
-        }
-        else
-            sb.AppendLine(L.P($"Chế độ: {(s.TestMode ? "Thi thử (Test)" : "Luyện tập (Practice)")}   -   Thời gian còn lại: {(int)left.TotalHours:00}:{left.Minutes:00}:{left.Seconds:00}",
-                              $"Mode: {(s.TestMode ? "Test" : "Practice")}   -   Time remaining: {(int)left.TotalHours:00}:{left.Minutes:00}:{left.Seconds:00}"));
+        sb.AppendLine($"**{sum.ExamTitle}**   ·   {sum.TimeLabel}: {sum.TimeValue}");
+        sb.AppendLine(L.P(
+            $"Đã xong (cả bài): {sum.CompletedTasks}/{sum.TotalTasks}   ·   Cần xem lại: {sum.ReviewTasks}   ·   Chưa xem: {sum.UnviewedTasks}",
+            $"Completed (exam): {sum.CompletedTasks}/{sum.TotalTasks}   ·   For review: {sum.ReviewTasks}   ·   Not viewed: {sum.UnviewedTasks}"));
         sb.AppendLine();
-        for (int i = 0; i < s.Exam.Projects.Count; i++)
+        foreach (var p in sum.Projects)
         {
-            var p = s.Exam.Projects[i];
-            var r = s.Results[i];
-            var status = r == null
-                ? L.P("chưa chấm", "not graded yet")
-                : L.P($"đã chấm: {r.Earned}/{r.Max} điểm", $"graded: {r.Earned}/{r.Max} points");
-            sb.AppendLine($"**Project {i + 1}: {p.TitleL()}** - {status}{(i == s.ProjectIndex ? L.P("   (hiện tại)", "   (current)") : "")}");
-            for (int t = 0; t < p.Tasks.Count; t++)
-            {
-                var id = p.Tasks[t].Id;
-                var parts = new List<string>();
-                if (s.Completed.Contains(id)) parts.Add(L.P("đã xong", "completed"));
-                if (s.Flagged.Contains(id)) parts.Add(L.P("cần xem lại", "marked for review"));
-                if (r != null) parts.Add(r.Tasks[t].FullyCorrect ? L.P("đạt", "correct") : L.P("chưa đạt", "incorrect"));
-                sb.AppendLine($"    Task {t + 1}: {(parts.Count == 0 ? "-" : string.Join(", ", parts))}");
-            }
+            sb.AppendLine($"**{p.HeaderTitle}** — {p.ProgressBadgeText}");
+            foreach (var t in p.Tasks)
+                sb.AppendLine($"    {t.NumberLabel}: {t.StatusSymbol} {t.StatusLabel}{(t.IsCurrentTask ? $"  [{t.CurrentBadgeText}]" : "")} — {t.DisplayTitle}");
         }
         return sb.ToString();
     }
@@ -1114,8 +1135,56 @@ public class ExamPane : UserControl, IExamPane
     void ShowSummary()
     {
         if (_s == null) return;
-        _mode = Mode.Summary;
-        Render();
+        var s = _s;
+        var summary = BuildCurrentProgressSummary();
+        bool isDark = string.Equals(Theme.Current.Id, "dark", StringComparison.OrdinalIgnoreCase);
+        using var dlg = new ExamEngine.Ui.ExamSummaryDialog(
+            summary,
+            appKind: "excel",
+            isDark: isDark,
+            english: Loc.English,
+            isAssignment: s.Assignment,
+            onSaveRequested: () =>
+            {
+                var msg = s.SaveProject();
+                return $"✓ {msg} ({DateTime.Now:HH:mm:ss})";
+            },
+            liveTimeProvider: GetLiveTimeLabelAndValue);
+
+        dlg.ShowDialog(this);
+        if (dlg.ActionTaken == ExamEngine.Ui.ExamSummaryAction.NavigateToTask)
+        {
+            int targetProj = dlg.SelectedProjectIndex;
+            int targetTask = dlg.SelectedTaskIndex;
+            if (targetProj == s.ProjectIndex)
+            {
+                SelectTab(targetTask);
+            }
+            else
+            {
+                if (s.Locking && s.Results[targetProj] != null)
+                {
+                    MessageBox.Show(L.T("Project này đã được chấm; trong chế độ Test không thể quay lại."), "Test mode");
+                    return;
+                }
+                RunLater(() =>
+                {
+                    var old = s.SwitchTo(targetProj, false);
+                    s.SelectTaskDirect(targetTask);
+                    PaneHost.Show();
+                    Session.CloseWorkbook(old);
+                });
+            }
+        }
+        else if (dlg.ActionTaken == ExamEngine.Ui.ExamSummaryAction.FinishExam)
+        {
+            DoFinish(auto: false);
+        }
+        else
+        {
+            // Closed via X or Esc: remain on the exact active project & task
+            Render();
+        }
     }
 
     void StepTask(int d)
@@ -1128,17 +1197,19 @@ public class ExamPane : UserControl, IExamPane
 
     void ToggleCompleted()
     {
-        var task = _s?.CurrentTask;
-        if (_s == null || task == null) return;
-        if (!_s.Completed.Add(task.Id)) _s.Completed.Remove(task.Id);
+        var key = _s?.CurrentTaskKey ?? "";
+        if (_s == null || string.IsNullOrEmpty(key)) return;
+        _s.Viewed.Add(key);
+        if (!_s.Completed.Add(key)) _s.Completed.Remove(key);
         Render();
     }
 
     void ToggleReview()
     {
-        var task = _s?.CurrentTask;
-        if (_s == null || task == null) return;
-        if (!_s.Flagged.Add(task.Id)) _s.Flagged.Remove(task.Id);
+        var key = _s?.CurrentTaskKey ?? "";
+        if (_s == null || string.IsNullOrEmpty(key)) return;
+        _s.Viewed.Add(key);
+        if (!_s.Flagged.Add(key)) _s.Flagged.Remove(key);
         Render();
     }
 
@@ -1420,10 +1491,12 @@ public class ExamPane : UserControl, IExamPane
     void FinishExam()
     {
         if (_s == null) return;
-        if (MessageBox.Show(_s.Assignment
-                ? L.P("Chấm tất cả project, kết thúc và chuẩn bị nộp bài (.zip gồm file output và điểm)?", "Grade all projects, finish and prepare the submission (.zip with your output files and score)?")
-                : L.T("Chấm các project chưa chấm và kết thúc bài thi?"), "Finish Exam",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        var summary = BuildCurrentProgressSummary();
+        var msg = ExamProgressTracker.BuildFinishConfirmationMessage(summary, _s.Assignment, Loc.English);
+        var defBtn = summary.IncompleteTasks > 0 ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1;
+        var icon = summary.IncompleteTasks > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question;
+        if (MessageBox.Show(this, msg, L.P("Xác nhận kết thúc bài", "Confirm Finish Exam"),
+                MessageBoxButtons.YesNo, icon, defBtn) != DialogResult.Yes) return;
         DoFinish(auto: false);
     }
 

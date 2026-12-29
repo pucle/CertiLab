@@ -20,6 +20,7 @@ public sealed class CertiLabWebHomeForm : Form
     public string? LaunchUri { get; private set; }
     public LoadedExamPackage? LaunchPackage { get; private set; }
     public (RecoveryManifest Manifest, string DocumentPath)? LaunchRecovery { get; private set; }
+    public bool LaunchResumeSavedSession { get; private set; }
     public bool LaunchDark { get; private set; }
 
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
@@ -109,6 +110,7 @@ public sealed class CertiLabWebHomeForm : Form
                         LaunchExamPath = sp;
                         LaunchApp = sa;
                         LaunchMode = sm;
+                        LaunchResumeSavedSession = true;
                         LaunchDark = _isDark;
                         DialogResult = DialogResult.OK;
                         Close();

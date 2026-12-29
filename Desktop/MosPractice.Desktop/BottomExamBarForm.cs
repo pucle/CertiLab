@@ -66,6 +66,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     private readonly Dictionary<string, string> _projectWorkFiles = new();
     private readonly Dictionary<string, string> _submittedProjectSnapshots = new();
+    private readonly HashSet<string> _viewedTasks = new();
     private readonly HashSet<string> _flaggedTasks = new();
     private readonly HashSet<string> _doneTasks = new();
     private readonly Dictionary<string, TaskResult> _lastResults = new();
@@ -127,6 +128,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     private Button _btnFontDec = null!;
     private Button _btnFontReset = null!;
     private Button _btnFontInc = null!;
+    private Button _btnSummaryBar = null!;
     private Button _btnResetProject = null!;
     private Button _btnSubmitProject = null!;
     private Button _btnAccount = null!;
@@ -263,7 +265,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _clock.Stop();
         _dockBridge.StopSync();
         _dockDebounce.Stop();
-        SaveSessionProgress();
+        SaveSessionProgress(includeWorkBackup: true);
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         if (onProcessExit != null)
             AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
@@ -285,7 +287,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     public object BuildDockStatePayload() => ExamSessionController.BuildDockStatePayload(
         _appKind, _isDark, _mode, _lblClock.Text, _lblInlineFeedback.Text, _hintOpen,
-        _exam, _projIdx, _activeTab, _doneTasks, _flaggedTasks, _skippedTasks,
+        _exam, _projIdx, _activeTab, _doneTasks, _flaggedTasks, _skippedTasks, _viewedTasks,
         isSubmitting: Volatile.Read(ref _finalSubmitInFlight) != 0);
 
     private void PushDockStateToWebView() => _dockBridge.PushState();
@@ -297,6 +299,10 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             case "home":
                 ReturnToHomeRequested = true;
                 Close();
+                break;
+            case "summary":
+                OpenExamSummaryDialog();
+                PushDockStateToWebView();
                 break;
             case "reset":
                 ResetCurrentProject();
@@ -311,8 +317,10 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 {
                     _activeTab = idxEl.GetInt32();
                     _hintOpen = false;
+                    MarkCurrentTaskViewedIfActive();
                     BuildTabs();
                     RefreshContent();
+                    SaveSessionProgress();
                     PushDockStateToWebView();
                 }
                 break;
@@ -335,9 +343,12 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             case "skip":
                 if (_exam != null && _activeTab > 0)
                 {
-                    var proj = _exam.Projects[_projIdx];
-                    var key = $"{proj.Id}:{proj.Tasks[_activeTab - 1].Id}";
-                    if (!_skippedTasks.Add(key)) _skippedTasks.Remove(key);
+                    var key = ExamProgressTracker.MakeTaskKey(_exam, _projIdx, _activeTab - 1);
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        _viewedTasks.Add(key);
+                        if (!_skippedTasks.Add(key)) _skippedTasks.Remove(key);
+                    }
                     MoveTask(1);
                     PushDockStateToWebView();
                 }
@@ -429,10 +440,68 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     private void SaveHeightPreference() =>
         DockWindowController.SaveHeightPreference(_prefsPath, _expandedHeight, _simViewport.HasValue);
 
-    private void SaveSessionProgress() =>
+    private string GetSessionWorkBackupDir()
+    {
+        var safeId = ExamLibrary.Sanitize(_exam?.Id ?? "current");
+        return Path.Combine(AppBrand.DataDir, "SavedSessionWork", safeId);
+    }
+
+    private string PersistCurrentProjectWorkState()
+    {
+        if (_exam == null) return "";
+        var backupDir = GetSessionWorkBackupDir();
+        try
+        {
+            Directory.CreateDirectory(backupDir);
+            if (_projIdx >= 0 && _projIdx < _exam.Projects.Count)
+            {
+                var curProj = _exam.Projects[_projIdx];
+                if (_projectWorkFiles.TryGetValue(curProj.Id, out var curWork) && !string.IsNullOrWhiteSpace(curWork))
+                {
+                    if (_office.IsOpen)
+                    {
+                        var tmpSnap = curWork + ".snap";
+                        try
+                        {
+                            _office.SaveSnapshot(tmpSnap);
+                            if (File.Exists(tmpSnap) && new FileInfo(tmpSnap).Length > 0)
+                            {
+                                var backupCopy = Path.Combine(backupDir, Path.GetFileName(curWork));
+                                File.Copy(tmpSnap, backupCopy, overwrite: true);
+                                try { File.Copy(tmpSnap, curWork, overwrite: true); } catch { }
+                            }
+                        }
+                        finally
+                        {
+                            try { if (File.Exists(tmpSnap)) File.Delete(tmpSnap); } catch { }
+                        }
+                    }
+                }
+            }
+            foreach (var kv in _projectWorkFiles)
+            {
+                if (!File.Exists(kv.Value)) continue;
+                var dst = Path.Combine(backupDir, Path.GetFileName(kv.Value));
+                try
+                {
+                    if (!File.Exists(dst) || File.GetLastWriteTimeUtc(kv.Value) >= File.GetLastWriteTimeUtc(dst))
+                        File.Copy(kv.Value, dst, overwrite: true);
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return backupDir;
+    }
+
+    private void SaveSessionProgress(bool includeWorkBackup = false)
+    {
+        var backupDir = includeWorkBackup ? PersistCurrentProjectWorkState() : GetSessionWorkBackupDir();
         ExamSessionController.SaveSessionProgress(
             _sessionPath, _exam, _currentExamPath, _mode, _projIdx, _activeTab,
-            _elapsedSec, _remainingSec, _flaggedTasks, _doneTasks);
+            _elapsedSec, _remainingSec, _flaggedTasks, _doneTasks, _viewedTasks, _skippedTasks,
+            _appKind, Directory.Exists(backupDir) ? backupDir : "");
+    }
 
     private int S(int px) => (int)Math.Round(px * _dpiScale);
 
@@ -519,6 +588,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
         _btnAccount = MakeHeaderBtn(GetAccountButtonLabel(), S(72), (_, _) => OpenLoginOrMyItems());
         _tip.SetToolTip(_btnAccount, "Tài khoản CertiLab & Bài của tôi");
+        _btnSummaryBar = MakeHeaderBtn("Tổng quan", S(74), (_, _) => OpenExamSummaryDialog());
+        _tip.SetToolTip(_btnSummaryBar, "Xem bảng Tổng quan tiến độ toàn bài (Summary)");
         _btnResetProject = MakeHeaderBtn("Làm lại", S(52), (_, _) => ResetCurrentProject());
         _tip.SetToolTip(_btnResetProject, "Khôi phục file của project hiện tại về trạng thái ban đầu");
         _btnSubmitProject = MakeHeaderBtn("Nộp bài", S(62), (_, _) => SubmitProject());
@@ -538,7 +609,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         titleRight.Controls.AddRange(new Control[]
         {
             _btnMyItems, _btnChangeExam, _btnUpdate, _btnThemeToggle, _btnResetScreenBar,
-            _btnSettings, _btnHelp, _btnAccount, _btnResetProject, _btnSubmitProject, _btnCollapse, _btnMenu
+            _btnSettings, _btnHelp, _btnAccount, _btnSummaryBar, _btnResetProject, _btnSubmitProject, _btnCollapse, _btnMenu
         });
         _titleBar.Controls.Add(titleRight);
         _titleBar.Controls.Add(titleLeft);
@@ -1320,6 +1391,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _activeTab = 1;
         _hintOpen = false;
         _officeLostNotified = false;
+        _viewedTasks.Clear();
         _flaggedTasks.Clear();
         _doneTasks.Clear();
         _skippedTasks.Clear();
@@ -1329,12 +1401,178 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _persistedSubmittedProjects.Clear();
         _cachedPackageFileName = _snapshotMgr.CacheExamPackage(CurrentRecoveryKey(), pkg.SourcePackagePath, pkg.BaseDir);
 
+        MarkCurrentTaskViewedIfActive();
         ApplyTheme();
         BuildTabs();
         RefreshContent();
         _clock.Start();
         if (openInitialProject)
             OpenProjectInOffice(0, resetStarter: true);
+    }
+
+    public void ResumeFromSavedSession(string fallbackExamPath)
+    {
+        var saved = ExamSessionController.LoadSavedSession(_sessionPath);
+        var pathToOpen = saved != null && File.Exists(saved.ExamPath) ? saved.ExamPath : fallbackExamPath;
+        if (string.IsNullOrWhiteSpace(pathToOpen) || !File.Exists(pathToOpen))
+            return;
+
+        var mode = saved != null && !string.IsNullOrWhiteSpace(saved.Mode) ? saved.Mode : _mode;
+        var pkg = MosPackageLoader.Load(pathToOpen, mode);
+        _currentExamPath = Path.GetFullPath(pathToOpen);
+        LoadExamPackage(pkg, saved?.ElapsedSec ?? 0, openInitialProject: false);
+        if (_exam == null) return;
+
+        if (saved != null)
+        {
+            _projIdx = Math.Clamp(saved.ProjIdx, 0, Math.Max(0, _exam.Projects.Count - 1));
+            int maxTab = _exam.Projects[_projIdx].Tasks.Count;
+            _activeTab = Math.Clamp(saved.ActiveTab, 0, maxTab);
+            _elapsedSec = Math.Max(0, saved.ElapsedSec);
+            if (_mode == "testing" && saved.RemainingSec >= 0)
+            {
+                _remainingSec = saved.RemainingSec;
+                _lblClock.Text = $"{_remainingSec / 60:00}:{_remainingSec % 60:00}";
+            }
+
+            _doneTasks.Clear();
+            foreach (var d in ExamProgressTracker.NormalizeKeys(_exam, saved.Done)) _doneTasks.Add(d);
+            _flaggedTasks.Clear();
+            foreach (var f in ExamProgressTracker.NormalizeKeys(_exam, saved.Flagged)) _flaggedTasks.Add(f);
+            _skippedTasks.Clear();
+            foreach (var sk in ExamProgressTracker.NormalizeKeys(_exam, saved.Skipped)) _skippedTasks.Add(sk);
+            _viewedTasks.Clear();
+            foreach (var v in ExamProgressTracker.InferViewedKeys(
+                         _exam, saved.Viewed, _doneTasks, _flaggedTasks, null, _projIdx, _activeTab > 0 ? _activeTab - 1 : -1))
+            {
+                _viewedTasks.Add(v);
+            }
+
+            if (!string.IsNullOrWhiteSpace(saved.WorkBackupDir) && Directory.Exists(saved.WorkBackupDir))
+            {
+                var ext = _appKind == "word" ? ".docx" : _appKind == "powerpoint" ? ".pptx" : ".xlsx";
+                foreach (var p in _exam.Projects)
+                {
+                    var bFile = Path.Combine(saved.WorkBackupDir, $"{p.Id}{ext}");
+                    if (File.Exists(bFile))
+                    {
+                        var wDest = Path.Combine(_workRoot, $"{p.Id}{ext}");
+                        try
+                        {
+                            File.Copy(bFile, wDest, overwrite: true);
+                            _projectWorkFiles[p.Id] = wDest;
+                        }
+                        catch { }
+                    }
+                }
+            }
+        }
+
+        OpenProjectInOffice(_projIdx, resetStarter: !_projectWorkFiles.ContainsKey(_exam.Projects[_projIdx].Id));
+        MarkCurrentTaskViewedIfActive();
+        BuildTabs();
+        RefreshContent();
+        PushDockStateToWebView();
+    }
+
+    private void MarkCurrentTaskViewedIfActive()
+    {
+        if (_exam == null || _activeTab <= 0 || _projIdx < 0 || _projIdx >= _exam.Projects.Count) return;
+        var key = ExamProgressTracker.MakeTaskKey(_exam, _projIdx, _activeTab - 1);
+        if (!string.IsNullOrEmpty(key)) _viewedTasks.Add(key);
+    }
+
+    internal ExamProgressSummary BuildCurrentProgressSummary()
+    {
+        bool en = DesktopStrings.IsEnglish;
+        var timeLbl = _mode == "testing"
+            ? (en ? "Time remaining" : "Thời gian còn lại")
+            : (en ? "Time elapsed" : "Thời gian đã làm");
+        var timeVal = _mode == "testing"
+            ? ExamProgressTracker.FormatHMS(_remainingSec)
+            : ExamProgressTracker.FormatHMS(_elapsedSec);
+        int curTaskIdx = _activeTab > 0 ? _activeTab - 1 : -1;
+        return ExamProgressTracker.BuildSummary(
+            _exam!,
+            _projIdx,
+            curTaskIdx,
+            _viewedTasks,
+            _doneTasks,
+            _flaggedTasks,
+            timeLbl,
+            timeVal,
+            en);
+    }
+
+    internal void NavigateToProjectAndTask(int targetProjIdx, int targetTaskIdx)
+    {
+        if (_exam == null || _exam.Projects.Count == 0) return;
+        targetProjIdx = Math.Clamp(targetProjIdx, 0, _exam.Projects.Count - 1);
+        if (targetProjIdx != _projIdx)
+        {
+            PersistCurrentProjectWorkState();
+            _projIdx = targetProjIdx;
+            var targetProj = _exam.Projects[_projIdx];
+            bool hasExistingWork = _projectWorkFiles.TryGetValue(targetProj.Id, out var wf) && File.Exists(wf);
+            OpenProjectInOffice(_projIdx, resetStarter: !hasExistingWork);
+        }
+
+        int maxTasks = _exam.Projects[_projIdx].Tasks.Count;
+        _activeTab = maxTasks > 0 ? Math.Clamp(targetTaskIdx + 1, 1, maxTasks) : 0;
+        _hintOpen = false;
+        MarkCurrentTaskViewedIfActive();
+        BuildTabs();
+        RefreshContent();
+        SaveSessionProgress(includeWorkBackup: true);
+        TryAutoSnapshot("summary_jump");
+        PushDockStateToWebView();
+    }
+
+    private void OpenExamSummaryDialog()
+    {
+        if (_exam == null || _exam.Projects.Count == 0) return;
+        bool en = DesktopStrings.IsEnglish;
+        var summary = BuildCurrentProgressSummary();
+        using var dlg = new ExamEngine.Ui.ExamSummaryDialog(
+            summary,
+            _appKind,
+            _isDark,
+            en,
+            isAssignment: _mode == "assignment",
+            onSaveRequested: () =>
+            {
+                SaveSessionProgress(includeWorkBackup: true);
+                TryAutoSnapshot("manual_save");
+                return en
+                    ? $"✓ Progress saved ({DateTime.Now:HH:mm:ss})"
+                    : $"✓ Đã lưu tiến độ ({DateTime.Now:HH:mm:ss})";
+            },
+            liveTimeProvider: () =>
+            {
+                var lbl = _mode == "testing"
+                    ? (en ? "Time remaining" : "Thời gian còn lại")
+                    : (en ? "Time elapsed" : "Thời gian đã làm");
+                var val = _mode == "testing"
+                    ? ExamProgressTracker.FormatHMS(_remainingSec)
+                    : ExamProgressTracker.FormatHMS(_elapsedSec);
+                return (lbl, val);
+            });
+
+        dlg.ShowDialog(this);
+        if (dlg.ActionTaken == ExamEngine.Ui.ExamSummaryAction.NavigateToTask)
+        {
+            NavigateToProjectAndTask(dlg.SelectedProjectIndex, dlg.SelectedTaskIndex);
+        }
+        else if (dlg.ActionTaken == ExamEngine.Ui.ExamSummaryAction.FinishExam)
+        {
+            var curProj = _exam.Projects[_projIdx];
+            if (!CaptureProjectFinalSnapshot(curProj, interactiveOnError: true))
+                return;
+            SaveSessionProgress(includeWorkBackup: true);
+            _clock.Stop();
+            ShowFinalReport1000();
+        }
+        // Closed via X or Esc -> remain on exact current project & task
     }
 
     private void ApplyTheme()
@@ -1374,15 +1612,16 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         if (_exam == null || _exam.Projects.Count == 0) return;
         var proj = _exam.Projects[_projIdx];
         var t = SubjectTheme.GetTokens(_appKind, _isDark);
+        bool en = DesktopStrings.IsEnglish;
 
-        AddTabButton(0, "Tổng quan", t);
+        AddTabButton(0, en ? "Overview" : "Giới thiệu", t);
         for (int i = 0; i < proj.Tasks.Count; i++)
         {
-            var key = $"{proj.Id}:{proj.Tasks[i].Id}";
+            var key = ExamProgressTracker.MakeTaskKey(proj, _projIdx, proj.Tasks[i], i);
             var prefix = "";
             if (_doneTasks.Contains(key)) prefix += "✓ ";
             if (_flaggedTasks.Contains(key)) prefix += "⚑ ";
-            AddTabButton(i + 1, $"{prefix}Câu {i + 1}", t);
+            AddTabButton(i + 1, $"{prefix}{(en ? "Task" : "Câu")} {i + 1}", t);
         }
     }
 
@@ -1399,15 +1638,20 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         };
         b.FlatAppearance.BorderSize = active ? 1 : 0;
         b.FlatAppearance.BorderColor = active ? t.Accent : t.Border;
-        b.Click += (_, _) => { _activeTab = tabIndex; _hintOpen = false; BuildTabs(); RefreshContent(); };
+        b.Click += (_, _) => { _activeTab = tabIndex; _hintOpen = false; MarkCurrentTaskViewedIfActive(); BuildTabs(); RefreshContent(); SaveSessionProgress(); };
         _tabFlow.Controls.Add(b);
     }
 
     private void RefreshContent()
     {
         if (_exam == null || _exam.Projects.Count == 0) return;
+        MarkCurrentTaskViewedIfActive();
         var proj = _exam.Projects[_projIdx];
-        _lblProject.Text = $"Dự án {_projIdx + 1}/{_exam.Projects.Count}";
+        var prog = BuildCurrentProgressSummary();
+        bool en = DesktopStrings.IsEnglish;
+        _lblProject.Text = $"{(en ? "Project" : "Dự án")} {_projIdx + 1}/{_exam.Projects.Count} · {ExamProgressTracker.FormatHeaderProgressLabel(prog, en, includeWholeExam: false)}";
+        if (_btnSummaryBar != null)
+            _btnSummaryBar.Text = en ? $"Summary ({prog.CompletedTasks}/{prog.TotalTasks})" : $"Tổng quan ({prog.CompletedTasks}/{prog.TotalTasks})";
         _lblBodyText.Font = new Font("Segoe UI", _contentFontPt);
 
         if (_activeTab == 0)
@@ -1419,7 +1663,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 if (!string.IsNullOrWhiteSpace(pEn.Title)) projTitle = pEn.Title!;
                 if (!string.IsNullOrWhiteSpace(pEn.Overview)) projOverview = pEn.Overview!;
             }
-            _lblObjective.Text = DesktopStrings.IsEnglish ? $"Overview · {proj.Tasks.Count} tasks" : $"Tổng quan · {proj.Tasks.Count} câu";
+            _lblObjective.Text = DesktopStrings.IsEnglish ? $"Overview · {proj.Tasks.Count} tasks" : $"Giới thiệu dự án · {proj.Tasks.Count} câu";
             _lblBodyText.Text = $"{projTitle}\n{(string.IsNullOrWhiteSpace(projOverview) ? DesktopStrings.T("Hoàn thành các yêu cầu trong từng câu của dự án này.", "Complete all tasks in this project.") : projOverview)}";
             _btnOpenProjectFolderInline.Visible = true;
             _hintPanel.Visible = false;
@@ -1432,7 +1676,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             _btnOpenProjectFolderInline.Visible = false;
             int idx = Math.Clamp(_activeTab - 1, 0, proj.Tasks.Count - 1);
             var task = proj.Tasks[idx];
-            var key = $"{proj.Id}:{task.Id}";
+            var key = ExamProgressTracker.MakeTaskKey(proj, _projIdx, task, idx);
             var taskPrompt = task.Text;
             var taskHints = task.Hints;
             bool missingEn = false;
@@ -1492,28 +1736,32 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         int maxTab = _exam.Projects[_projIdx].Tasks.Count;
         _activeTab = Math.Clamp(_activeTab + delta, 0, maxTab);
         _hintOpen = false;
+        MarkCurrentTaskViewedIfActive();
         BuildTabs();
         RefreshContent();
+        SaveSessionProgress();
     }
 
     private void ToggleFlag()
     {
         if (_exam == null || _activeTab == 0) return;
-        var proj = _exam.Projects[_projIdx];
-        var key = $"{proj.Id}:{proj.Tasks[_activeTab - 1].Id}";
+        var key = ExamProgressTracker.MakeTaskKey(_exam, _projIdx, _activeTab - 1);
+        _viewedTasks.Add(key);
         if (!_flaggedTasks.Add(key)) _flaggedTasks.Remove(key);
         BuildTabs();
         RefreshContent();
+        SaveSessionProgress();
     }
 
     private void ToggleDone()
     {
         if (_exam == null || _activeTab == 0) return;
-        var proj = _exam.Projects[_projIdx];
-        var key = $"{proj.Id}:{proj.Tasks[_activeTab - 1].Id}";
+        var key = ExamProgressTracker.MakeTaskKey(_exam, _projIdx, _activeTab - 1);
+        _viewedTasks.Add(key);
         if (!_doneTasks.Add(key)) _doneTasks.Remove(key);
         BuildTabs();
         RefreshContent();
+        SaveSessionProgress();
     }
 
     private void ShowSolutionDialog()
@@ -1724,6 +1972,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             ActiveTab = _activeTab,
             ElapsedSeconds = _elapsedSec,
             RemainingSeconds = _remainingSec,
+            ViewedTasks = _viewedTasks.ToArray(),
             FlaggedTasks = _flaggedTasks.ToArray(),
             DoneTasks = _doneTasks.ToArray(),
             SkippedTasks = _skippedTasks.ToArray(),
@@ -1774,12 +2023,18 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _recoveryCount = m.RecoveryCount + 1;
 
         _flaggedTasks.Clear();
-        foreach (var f in m.FlaggedTasks) _flaggedTasks.Add(f);
+        foreach (var f in ExamProgressTracker.NormalizeKeys(_exam, m.FlaggedTasks)) _flaggedTasks.Add(f);
         _doneTasks.Clear();
-        foreach (var d in m.DoneTasks) _doneTasks.Add(d);
+        foreach (var d in ExamProgressTracker.NormalizeKeys(_exam, m.DoneTasks)) _doneTasks.Add(d);
         _skippedTasks.Clear();
         if (m.SkippedTasks != null)
-            foreach (var s in m.SkippedTasks) _skippedTasks.Add(s);
+            foreach (var s in ExamProgressTracker.NormalizeKeys(_exam, m.SkippedTasks)) _skippedTasks.Add(s);
+        _viewedTasks.Clear();
+        foreach (var v in ExamProgressTracker.InferViewedKeys(
+                     _exam, m.ViewedTasks, _doneTasks, _flaggedTasks, null, _projIdx, _activeTab > 0 ? _activeTab - 1 : -1))
+        {
+            _viewedTasks.Add(v);
+        }
 
         // Restore all previously submitted projects (1..k-1) with SHA-256 integrity verification
         _persistedSubmittedProjects.Clear();
@@ -2000,9 +2255,9 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             return;
         }
 
-        var hashKey = $"{proj.Id}:{task.Id}";
+        var hashKey = ExamProgressTracker.MakeTaskKey(proj, _projIdx, task, _activeTab - 1);
         _lastResults[hashKey] = res;
-        if (res.FullyCorrect) _doneTasks.Add(hashKey);
+        // NOTE: "Đã xong" (_doneTasks) is strictly user-marked, NEVER auto-set from grading results.
         BuildTabs();
         RefreshContent();
         _lblInlineFeedback.Text = ObjectiveBadgeHelper.FormatTaskResultBadge(res.Earned, res.Max, res.FullyCorrect, DesktopStrings.IsEnglish, outcome.ElapsedMs);

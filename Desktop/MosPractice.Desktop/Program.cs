@@ -57,6 +57,15 @@ internal static class Program
             Environment.ExitCode = ResilienceSelfTest.RunAll();
             return;
         }
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--self-test-overview", StringComparison.OrdinalIgnoreCase))
+            {
+                string? shotsOut = i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[i + 1] : null;
+                Environment.ExitCode = OverviewSelfTest.RunAll(shotsOut);
+                return;
+            }
+        }
         if (args.Length >= 4 && args[0].Equals("--self-test-flush-proc", StringComparison.OrdinalIgnoreCase))
         {
             Environment.ExitCode = ResilienceSelfTest.RunChildFlushWorker(args[1], args[2], int.TryParse(args[3], out var ms) ? ms : 350);
@@ -245,6 +254,7 @@ internal static class Program
             bool useLegacyUi = args.Any(a => a.Equals("--legacy-ui", StringComparison.OrdinalIgnoreCase));
             LoadedExamPackage? launchPackage = null;
             (RecoveryManifest Manifest, string DocumentPath)? launchRecovery = null;
+            bool launchResumeSavedSession = false;
             while (true)
             {
                 if (standaloneNoArgs)
@@ -262,6 +272,7 @@ internal static class Program
                             launchUri = webHome.LaunchUri;
                             launchPackage = webHome.LaunchPackage;
                             launchRecovery = webHome.LaunchRecovery;
+                            launchResumeSavedSession = webHome.LaunchResumeSavedSession;
                             forceDark = webHome.LaunchDark;
                             standaloneNoArgs = false;
                         }
@@ -285,7 +296,7 @@ internal static class Program
                     }
                 }
 
-                bool hasDeferredLoad = launchRecovery.HasValue || launchPackage != null;
+                bool hasDeferredLoad = launchRecovery.HasValue || launchPackage != null || launchResumeSavedSession;
                 mainBar = new BottomExamBarForm(
                     hasDeferredLoad ? null : examPath,
                     mode,
@@ -304,6 +315,12 @@ internal static class Program
                     var recToLoad = launchRecovery.Value;
                     mainBar.Shown += (_, _) => mainBar.BeginInvoke(() => mainBar.RestoreFromRecovery(recToLoad.Manifest, recToLoad.DocumentPath));
                     launchRecovery = null;
+                }
+                else if (launchResumeSavedSession && !string.IsNullOrWhiteSpace(examPath))
+                {
+                    var resumePath = examPath;
+                    mainBar.Shown += (_, _) => mainBar.BeginInvoke(() => mainBar.ResumeFromSavedSession(resumePath));
+                    launchResumeSavedSession = false;
                 }
                 else if (launchPackage != null)
                 {

@@ -9,6 +9,7 @@
   <ItemGroup>
     <PackageReference Include="ExcelDna.AddIn" Version="1.8.0" />
     <ProjectReference Include="..\Core\ExamEngine.Core.csproj" />
+    <Compile Include="..\Shared\ExamSummaryDialog.cs" Link="ExamSummaryDialog.cs" />
     <None Include="Exams\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Examples\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
