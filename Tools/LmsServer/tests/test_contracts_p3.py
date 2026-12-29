@@ -223,3 +223,76 @@ def test_release_workflow_manual_dispatch_only():
     assert "workflow_dispatch" in on_keys, f"Expected workflow_dispatch in build-addin.yml triggers, got {on_keys}"
     assert "push" not in on_keys, f"Release workflow must NOT auto-run on push, got triggers: {on_keys}"
     assert "pull_request" not in on_keys, f"Release workflow must NOT auto-run on pull_request, got triggers: {on_keys}"
+
+
+def test_release_workflow_publish_release_default_false_and_artifact_only():
+    """When publish_release is false (the default), build-addin.yml must ONLY upload artifacts and NEVER touch releases/tags or hold contents:write."""
+    import yaml
+
+    wf_path = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "build-addin.yml"
+    doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    assert isinstance(doc, dict)
+
+    on_cfg = doc.get("on") if "on" in doc else doc.get(True)
+    assert isinstance(on_cfg, dict) and list(on_cfg.keys()) == ["workflow_dispatch"], f"Unexpected triggers: {on_cfg}"
+
+    wd_cfg = on_cfg["workflow_dispatch"]
+    assert isinstance(wd_cfg, dict) and "inputs" in wd_cfg, "workflow_dispatch must define inputs.publish_release"
+    pub_input = wd_cfg["inputs"].get("publish_release")
+    assert isinstance(pub_input, dict), "Missing inputs.publish_release"
+    assert pub_input.get("type") == "boolean", f"publish_release must be boolean, got {pub_input}"
+    assert pub_input.get("default") is False, f"publish_release default must be False, got {pub_input}"
+
+    top_perm = doc.get("permissions") or {}
+    assert top_perm.get("contents") == "read", f"Top-level contents permission must be read, got {top_perm}"
+
+    jobs = doc.get("jobs") or {}
+    build_job = jobs.get("build")
+    assert isinstance(build_job, dict), "Missing 'build' job"
+    build_perm = build_job.get("permissions") or top_perm
+    assert build_perm.get("contents") == "read", (
+        f"'build' job must NOT hold contents:write during dry-run; got permissions={build_perm}"
+    )
+
+    build_steps = build_job.get("steps") or []
+    upload_steps = [
+        s for s in build_steps
+        if str(s.get("uses", "")).startswith("actions/upload-artifact@v4")
+    ]
+    assert upload_steps, "'build' job must upload build output via actions/upload-artifact@v4"
+    for us in upload_steps:
+        cond = str(us.get("if", ""))
+        assert "publish_release" not in cond, f"Artifact upload must run on dry-run too, got if={cond}"
+
+    forbidden_tokens = ("gh release", "git tag", "git push", "softprops/action-gh-release")
+    for s in build_steps:
+        run_cmd = str(s.get("run", ""))
+        uses_ref = str(s.get("uses", ""))
+        for tok in forbidden_tokens:
+            assert tok not in run_cmd and tok not in uses_ref, (
+                f"'build' job must not touch releases/tags ({tok} found in step {s.get('name')})"
+            )
+
+    release_touching_jobs = 0
+    for jname, jcfg in jobs.items():
+        if not isinstance(jcfg, dict):
+            continue
+        jperm = jcfg.get("permissions") or {}
+        j_if = str(jcfg.get("if", ""))
+        steps = jcfg.get("steps") or []
+        touches_release = (
+            jperm.get("contents") == "write"
+            or any(
+                any(tok in str(st.get("run", "")) or tok in str(st.get("uses", "")) for tok in forbidden_tokens)
+                for st in steps
+            )
+        )
+        if touches_release:
+            release_touching_jobs += 1
+            assert "inputs.publish_release == true" in j_if, (
+                f"Job '{jname}' has contents:write or touches releases/tags without job-level "
+                f"'inputs.publish_release == true' guard (got if={j_if!r})"
+            )
+
+    assert release_touching_jobs == 1, f"Expected exactly 1 gated publish job, found {release_touching_jobs}"
+

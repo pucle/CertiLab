@@ -1,9 +1,16 @@
-# Build gói cài đặt đa hệ điều hành và phát hành lên Release "addin-latest" CHỈ KHI kích hoạt thủ công (workflow_dispatch).
-# LMS (Render) tự lấy bản mới nhất từ đây (đặt ADDIN_GITHUB_REPO) và gắn địa chỉ máy chủ vào gói khi học viên bấm tải.
+# Build gói cài đặt đa hệ điều hành CHỈ KHI kích hoạt thủ công (workflow_dispatch).
+# Mặc định publish_release=false: chỉ biên dịch thử & tải lên GitHub Actions Artifact, TUYỆT ĐỐI không chạm Release/tag.
+# Chỉ khi chọn rõ publish_release=true thì job publish-release mới đăng lên Release "addin-latest".
 name: Build add-in package
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Đăng công khai lên GitHub Release addin-latest (false = chỉ biên dịch thử & lấy artifact)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +25,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
-      contents: write   # chỉ job publish Release mới có quyền ghi Release
+      contents: read   # dry-run build KHÔNG được cấp quyền ghi Release/tag
     steps:
       - uses: actions/checkout@v4
 
@@ -79,20 +86,60 @@ jobs:
             Copy-Item "AddIn/Exams/Samples" "$stage/Exams/Samples" -Recurse -Force
             tar -czf "Release/$($t.pkg)" -C $stage .
           }
+          $zip = "Release/MosPractice-Student-base.zip"
+          $legacyZip = "Release/ExcelPractice-Student-base.zip"
+          Copy-Item $zip $legacyZip -Force
+          Copy-Item "$zip.sha256" "$legacyZip.sha256" -Force
+
+      - name: Upload artifact gói cài đặt để kiểm thử (không tạo/ghi đè Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: certilab-release-bundle
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            Release/CertiLab-Setup.exe
+            Release/CertiLab-Setup.exe.sha256
+            Release/MosPractice-Setup.exe
+            Release/MosPractice-Setup.exe.sha256
+            Release/MosPractice-Student-base.zip
+            Release/MosPractice-Student-base.zip.sha256
+            Release/ExcelPractice-Student-base.zip
+            Release/ExcelPractice-Student-base.zip.sha256
+            Release/MosPractice-Desktop-win-x64.zip
+            Release/MosPractice-macOS-arm64.tar.gz
+            Release/MosPractice-macOS-x64.tar.gz
+            Release/MosPractice-Linux-x64.tar.gz
+
+  publish-release:
+    name: Publish to GitHub Release addin-latest
+    needs: [build]
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # chỉ job này có quyền ghi Release và CHỈ chạy khi inputs.publish_release == true
+    steps:
+      - name: Tải artifact đã biên dịch từ job build
+        uses: actions/download-artifact@v4
+        with:
+          name: certilab-release-bundle
+          path: Release
 
       - name: Đăng lên Release addin-latest (Windows + macOS + Linux)
+        if: ${{ inputs.publish_release == true }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $zip = "Release/MosPractice-Student-base.zip"
-          $legacyZip = "Release/ExcelPractice-Student-base.zip"
-          Copy-Item $zip $legacyZip -Force
-          Copy-Item "$zip.sha256" "$legacyZip.sha256" -Force
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          $notes = "MosPractice Cross-Platform Release (Commit $env:GITHUB_SHA)`n- Windows (Add-in + Desktop self-contained): MosPractice-Student-base.zip`n- macOS Apple Silicon: MosPractice-macOS-arm64.tar.gz`n- macOS Intel: MosPractice-macOS-x64.tar.gz`n- Linux x64: MosPractice-Linux-x64.tar.gz`nWindows SHA-256: $sha"
+          $notes = "CertiLab / MosPractice Cross-Platform Release (Commit $env:GITHUB_SHA)`n- Windows Installer (Inno Setup 6): CertiLab-Setup.exe`n- Windows Portable (Add-in + Desktop self-contained): MosPractice-Student-base.zip`n- macOS Apple Silicon: MosPractice-macOS-arm64.tar.gz`n- macOS Intel: MosPractice-macOS-x64.tar.gz`n- Linux x64: MosPractice-Linux-x64.tar.gz`nWindows Base ZIP SHA-256: $sha"
           $assets = @(
-            $zip, "$zip.sha256", $legacyZip, "$legacyZip.sha256",
+            "Release/MosPractice-Student-base.zip",
+            "Release/MosPractice-Student-base.zip.sha256",
+            "Release/ExcelPractice-Student-base.zip",
+            "Release/ExcelPractice-Student-base.zip.sha256",
             "Release/CertiLab-Setup.exe",
             "Release/CertiLab-Setup.exe.sha256",
             "Release/MosPractice-Setup.exe",
@@ -104,8 +151,8 @@ jobs:
           ) | Where-Object { Test-Path $_ }
           gh release view addin-latest *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create addin-latest @assets --target $env:GITHUB_SHA --title "MosPractice (Windows · macOS · Linux)" --notes $notes --prerelease
+            gh release create addin-latest @assets --target $env:GITHUB_SHA --title "CertiLab (Windows · macOS · Linux)" --notes $notes --prerelease
           } else {
             gh release upload addin-latest @assets --clobber
-            gh release edit addin-latest --title "MosPractice (Windows · macOS · Linux)" --notes $notes
+            gh release edit addin-latest --title "CertiLab (Windows · macOS · Linux)" --notes $notes
           }
