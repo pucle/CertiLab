@@ -408,3 +408,144 @@ def test_macos_gate_mandatory_when_publish_release_true():
     )
 
 
+def test_inno_setup_script_valid_code_comments_and_excel_registration():
+    """Guard against ISCC.exe [Code] Pascal Script compile failures (e.g. ';' INI comments in [Code])
+    and ensure Excel .xll OPEN registration + clean-VM runtime bootstrapper are wired."""
+    repo_root = Path(__file__).resolve().parents[3]
+    iss_path = repo_root / "Installer" / "CertiLab.iss"
+    prereq_ps1 = repo_root / "Installer" / "Ensure-Prereqs.ps1"
+    assert iss_path.exists(), f"Missing Inno Setup script: {iss_path}"
+
+    lines = iss_path.read_text(encoding="utf-8").splitlines()
+    in_code = False
+    code_lines: list[tuple[int, str]] = []
+    for idx, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            sec = stripped[1:-1].strip().lower()
+            if sec == "code":
+                in_code = True
+                continue
+            elif in_code:
+                # In Inno Setup, [Code] is normally the final section; another section header ends it.
+                in_code = False
+        if in_code:
+            code_lines.append((idx, raw))
+
+    assert code_lines, "Expected non-empty [Code] section in Installer/CertiLab.iss"
+
+    # 1. No INI-style ';' comment lines inside Pascal Script [Code] (caused line 198 'Unknown identifier Remove')
+    bad_semicolons = [
+        (lineno, text)
+        for lineno, text in code_lines
+        if text.lstrip().startswith(";")
+    ]
+    assert not bad_semicolons, (
+        f"INI-style ';' comments are invalid inside Inno Setup [Code] Pascal Script: {bad_semicolons}"
+    )
+
+    # 2. Balanced begin/end/try blocks in Pascal Script [Code]
+    import re
+
+    def _strip_pascal_strings_and_comments(src: str) -> str:
+        # Remove // line comments and { ... } block comments and '...' string literals
+        out = re.sub(r"'([^']|'')*'", "''", src)
+        out = re.sub(r"//[^\n]*", "", out)
+        out = re.sub(r"\{[^}]*\}", "", out, flags=re.DOTALL)
+        return out
+
+    code_src = "\n".join(t for _, t in code_lines)
+    cleaned = _strip_pascal_strings_and_comments(code_src).lower()
+    opens = len(re.findall(r"\b(begin|try|case)\b", cleaned))
+    closes = len(re.findall(r"\bend\b", cleaned))
+    assert opens == closes, f"Unbalanced begin/try/case ({opens}) vs end ({closes}) in CertiLab.iss [Code]"
+
+    # 2b. Verify every identifier in [Code] is a known Pascal keyword, Inno Setup 6 built-in, or declared symbol
+    pascal_keywords = {
+        "and", "array", "begin", "break", "case", "const", "div", "do", "downto", "else", "end",
+        "except", "exit", "false", "finally", "for", "function", "if", "in", "mod", "nil", "not",
+        "of", "or", "out", "procedure", "record", "repeat", "result", "set", "shl", "shr", "then",
+        "to", "true", "try", "type", "until", "var", "while", "with", "xor",
+    }
+    inno6_builtins = {
+        # Types
+        "ansistring", "boolean", "cardinal", "integer", "longint", "string", "tarrayofstring",
+        "texecwait", "tfindrec", "tmsgboxtype", "tsetupstep", "tuninstallstep",
+        # Constants
+        "ewnowait", "ewwaituntilterminated", "file_attribute_directory", "hka", "hka32", "hka64",
+        "hkcu", "hklm", "hklm32", "hklm64", "idno", "idok", "idyes", "mb_defbutton1",
+        "mb_defbutton2", "mb_ok", "mb_yesno", "mbconfirmation", "mberror", "mbinformation",
+        "ssinstall", "sspostinstall", "sw_hide", "sw_shownormal", "uspostuninstall", "usuninstall",
+        "wpready",
+        # Built-in functions, procedures, and WizardForm properties
+        "activelanguage", "addquotes", "attributes", "caption", "comparetext",
+        "curstepchanged", "curuninstallstepchanged", "custommessage", "deletefile", "deltree",
+        "direxists", "exec", "expandconstant", "extracttemporaryfile", "fileexists", "findclose",
+        "findfirst", "findnext", "forcedirectories", "initializesetup", "inttostr",
+        "isadmininstallmode", "iswin64", "loadstringsfromfile", "lowercase", "msgbox",
+        "nextbuttonclick", "paramcount", "paramstr", "pos", "regdeletekeyincludingsubkeys",
+        "regdeletevalue", "regkeyexists", "regquerystringvalue", "regvalueexists",
+        "regwritedwordvalue", "regwritestringvalue", "savestringstofile", "savestringtofile",
+        "setarraylength", "shellexec", "sleep", "statuslabel", "strtointdef", "trim",
+        "uninstallsilent", "wizardform", "wizardiscomponentselected", "wizardsilent",
+    }
+    declared: set[str] = set()
+    for m in re.finditer(r"\b(?:function|procedure)\s+([a-z_][a-z0-9_]*)", cleaned):
+        declared.add(m.group(1))
+    # Variable and parameter declarations before ':' (e.g., "a, b: integer" or "const x, y: string")
+    for decl_lhs in re.findall(r"([a-z_][a-z0-9_,\s]*)\s*:\s*[a-z_][a-z0-9_]*", cleaned):
+        for tok in re.findall(r"\b([a-z_][a-z0-9_]*)\b", decl_lhs):
+            if tok not in pascal_keywords:
+                declared.add(tok)
+
+    all_identifiers = set(re.findall(r"\b([a-z_][a-z0-9_]*)\b", cleaned))
+    unknown = sorted(all_identifiers - pascal_keywords - inno6_builtins - declared)
+    assert not unknown, f"Unknown Pascal Script identifiers in CertiLab.iss [Code]: {unknown}"
+
+    # 2c. Verify exact parameter count (arity) of Inno Setup 6 built-in function/procedure calls
+    expected_arity = {
+        "addquotes": 1, "comparetext": 2, "custommessage": 1, "deletefile": 1, "deltree": 4,
+        "direxists": 1, "exec": 6, "expandconstant": 1, "extracttemporaryfile": 1, "fileexists": 1,
+        "findclose": 1, "findfirst": 2, "findnext": 1, "forcedirectories": 1, "inttostr": 1,
+        "loadstringsfromfile": 2, "lowercase": 1, "msgbox": 3, "paramstr": 1, "pos": 2,
+        "regdeletekeyincludingsubkeys": 2, "regdeletevalue": 3, "regkeyexists": 2,
+        "regquerystringvalue": 4, "regvalueexists": 3, "regwritedwordvalue": 4,
+        "regwritestringvalue": 4, "savestringstofile": 3, "savestringtofile": 3,
+        "setarraylength": 2, "shellexec": 7, "sleep": 1, "strtointdef": 2, "trim": 1,
+        "wizardiscomponentselected": 1,
+    }
+    for fn_name, want_argc in expected_arity.items():
+        for m in re.finditer(rf"\b{fn_name}\s*\(", cleaned):
+            start = m.end()
+            depth = 1
+            pos_i = start
+            argc = 1
+            has_tok = False
+            while pos_i < len(cleaned) and depth > 0:
+                ch = cleaned[pos_i]
+                if ch == "(":
+                    depth += 1
+                    has_tok = True
+                elif ch == ")":
+                    depth -= 1
+                elif ch == "," and depth == 1:
+                    argc += 1
+                elif not ch.isspace():
+                    has_tok = True
+                pos_i += 1
+            actual_argc = argc if has_tok else 0
+            assert actual_argc == want_argc, (
+                f"Inno Setup built-in '{fn_name}' expects {want_argc} args, got {actual_argc}"
+            )
+
+    # 3. Excel Options OPEN registration on install & cleanup on uninstall + clean-VM Ensure-Prereqs.ps1
+    assert r"\Excel\Options" in code_src, "CertiLab.iss [Code] must register CertiLab.xll under Excel\\Options"
+    assert "RegisterExcelAddIn" in code_src, "CertiLab.iss [Code] must define and call RegisterExcelAddIn"
+    assert "UnregisterExcelAddIn" in code_src, "CertiLab.iss [Code] must define and call UnregisterExcelAddIn"
+    assert "Ensure-Prereqs.ps1" in iss_path.read_text(encoding="utf-8"), (
+        "CertiLab.iss must bundle Ensure-Prereqs.ps1 for clean non-admin VMs"
+    )
+    assert prereq_ps1.exists(), f"Missing bundled prerequisite helper script: {prereq_ps1}"
+
+
+
