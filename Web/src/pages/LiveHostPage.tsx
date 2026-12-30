@@ -677,7 +677,7 @@ export function LiveHostPage() {
   const joinUrl = typeof window !== 'undefined' ? `${window.location.origin}/?pin=${state.pin}` : `PIN:${state.pin}`;
   const onlineCount = (state.onlinePlayerIds || []).length || state.playerCount || 0;
   const settings = state.settings || {};
-  const isPractical = state.question?.qType === 'excel_task';
+  const isPractical = ['excel_task', 'word_task', 'powerpoint_task', 'docx_task', 'ppt_task', 'pptx_task'].includes(state.question?.qType || '');
   const activeSubject = detectHostSubject(`${state.title || ''} ${state.examSetTitle || ''}`) !== 'neutral'
     ? detectHostSubject(`${state.title || ''} ${state.examSetTitle || ''}`)
     : liveSubject;

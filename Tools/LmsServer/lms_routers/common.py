@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from db import get_db
 
 VALID_ROLES = {"admin", "teacher", "student"}
-VALID_QTYPES = {"mcq_single", "mcq_multi", "true_false", "short_text", "order", "excel_task"}
+VALID_QTYPES = {"mcq_single", "mcq_multi", "true_false", "short_text", "order", "excel_task", "word_task", "powerpoint_task"}
 VALID_DIFFICULTIES = {"easy", "medium", "hard"}
 VALID_EXAM_MODES = {"practice", "assignment", "exam", "live"}
 VALID_SCORING_POLICIES = {"highest", "latest", "average"}
@@ -61,7 +61,7 @@ def _require_class_access(db, class_id: str, user: dict) -> dict:
 
 
 def _infer_question_kind(q_type: str) -> str:
-    return "practice" if q_type == "excel_task" else "quiz"
+    return "practice" if q_type in ("excel_task", "word_task", "powerpoint_task", "docx_task", "ppt_task", "pptx_task") else "quiz"
 
 
 def _infer_exam_set_kind(db, question_ids: list[str], requested_kind: str = "") -> str:

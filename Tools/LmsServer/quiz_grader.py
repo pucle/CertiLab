@@ -17,7 +17,7 @@ def sanitize_question_for_client(q: dict[str, Any], index: int, total: int) -> d
     elif q_type == "order":
         items = list(payload.get("shuffledItems") or payload.get("items") or payload.get("options") or [])
         client_payload["items"] = items
-    elif q_type == "excel_task":
+    elif q_type in ("excel_task", "word_task", "powerpoint_task", "docx_task", "ppt_task", "pptx_task"):
         client_payload["sheet"] = payload.get("sheet") or ""
         client_payload["promptEn"] = payload.get("promptEn") or ""
         client_payload["taskId"] = payload.get("taskId") or ""
@@ -45,7 +45,7 @@ def reveal_payload(q: dict[str, Any]) -> dict[str, Any]:
         out["acceptedAnswers"] = list(payload.get("acceptedAnswers") or [])
     elif q_type == "order":
         out["correctOrder"] = list(payload.get("correctOrder") or payload.get("items") or [])
-    elif q_type == "excel_task":
+    elif q_type in ("excel_task", "word_task", "powerpoint_task", "docx_task", "ppt_task", "pptx_task"):
         if payload.get("expectedFormula"):
             out["expectedFormula"] = payload["expectedFormula"]
         if payload.get("criteriaLabels"):

@@ -128,7 +128,8 @@ public sealed class CertiLabWebHomeForm : Form
                     OpenWebUrl("/ho-so");
                     break;
                 case "openPin":
-                    OpenWebUrl("/thi-dau");
+                    using (var live = new LiveDesktopForm(_serverUrl))
+                        live.ShowDialog(this);
                     break;
                 case "openSettings":
                     using (var about = new AboutDiagnosticsDialog(_serverUrl, null, () => { }))

@@ -327,11 +327,12 @@ async def api_submit_practical(
 ):
     claims = _require_room_player(room_id, authorization)
     wb_bytes = await file.read()
+    fname = file.filename or "work.xlsx"
     return await submit_player_answer(
         room_id=room_id,
         player_id=str(claims["playerId"]),
         q_index=questionIndex,
-        answer={"type": "excel_task", "filename": file.filename or "work.xlsx"},
+        answer={"type": "practical_task", "filename": fname},
         workbook_bytes=wb_bytes,
     )
 
@@ -394,6 +395,40 @@ def blank_workbook_bytes(sheet_names: list[str]) -> bytes:
     return buf.getvalue()
 
 
+def _detect_room_practical_app(questions_json: str) -> str:
+    try:
+        qs = json.loads(questions_json or "[]")
+    except Exception:
+        return "excel"
+    for q in qs:
+        qt = str(q.get("qType") or "").strip().lower()
+        if qt in ("word_task", "docx_task"):
+            return "word"
+        if qt in ("powerpoint_task", "ppt_task", "pptx_task"):
+            return "powerpoint"
+        if qt == "excel_task":
+            return "excel"
+    return ""
+
+
+def _mime_for_office_ext(ext: str) -> str:
+    e = (ext or ".xlsx").lower()
+    if e == ".docx":
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if e == ".pptx":
+        return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _sample_starter_bytes(app_kind: str) -> bytes | None:
+    here = Path(__file__).resolve().parent
+    rel = "word/starter.docx" if app_kind == "word" else "powerpoint/starter.pptx" if app_kind == "powerpoint" else ""
+    if not rel:
+        return None
+    p = here / "authoring_samples" / rel
+    return p.read_bytes() if p.exists() else None
+
+
 @router.get("/api/live/rooms/{room_id}/workbook")
 def api_download_room_workbook(room_id: str, authorization: str | None = Header(None)):
     tok = _extract_bearer(authorization)
@@ -405,25 +440,33 @@ def api_download_room_workbook(room_id: str, authorization: str | None = Header(
         if claims.get("roomId") != room_id:
             raise HTTPException(403, "Không thuộc phòng này")
     db = get_db()
-    room = db.fetchone("SELECT id, pin, workbook_key FROM rooms WHERE id = ?", (room_id,))
+    room = db.fetchone("SELECT id, pin, workbook_key, questions_json FROM rooms WHERE id = ?", (room_id,))
     if not room:
         raise HTTPException(404, "Không tìm thấy phòng")
     wb_key = room.get("workbook_key") or ""
+    q_json = room.get("questions_json") or "[]"
+    app_kind = _detect_room_practical_app(q_json) or "excel"
+    ext = Path(wb_key).suffix.lower() if wb_key else (".docx" if app_kind == "word" else ".pptx" if app_kind == "powerpoint" else ".xlsx")
+    if ext not in (".xlsx", ".xlsm", ".docx", ".pptx"):
+        ext = ".docx" if app_kind == "word" else ".pptx" if app_kind == "powerpoint" else ".xlsx"
     storage = get_storage(Path(os.environ.get("LMS_DATA", "data")))
     if wb_key and storage.exists(wb_key):
         raw = storage.get_bytes(wb_key)
     else:
-        # Phòng không có workbook đề (hoặc file đã mất khi máy chủ khởi động lại): cấp file trống có đủ các sheet
-        # mà các câu thực hành yêu cầu, để học viên vẫn làm được bằng Excel của mình.
-        row = db.fetchone("SELECT questions_json FROM rooms WHERE id = ?", (room_id,))
-        sheets = _practical_sheet_names(row["questions_json"] if row else "[]")
-        if not sheets and not wb_key:
-            raise HTTPException(404, "Phòng này không có câu thực hành")
-        raw = blank_workbook_bytes(sheets or ["Sheet1"])
+        if app_kind in ("word", "powerpoint"):
+            sample = _sample_starter_bytes(app_kind)
+            if not sample:
+                raise HTTPException(404, f"Phòng {app_kind} chưa có tệp mẫu khởi đầu (starter).")
+            raw = sample
+        else:
+            sheets = _practical_sheet_names(q_json)
+            if not sheets and not wb_key:
+                raise HTTPException(404, "Phòng này không có câu thực hành")
+            raw = blank_workbook_bytes(sheets or ["Sheet1"])
     return Response(
         content=raw,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="contest_{room["pin"]}.xlsx"'},
+        media_type=_mime_for_office_ext(ext),
+        headers={"Content-Disposition": f'attachment; filename="contest_{room["pin"]}{ext}"'},
     )
 
 
@@ -437,10 +480,10 @@ async def api_upload_room_workbook(room_id: str, file: UploadFile = File(...), a
     raw = await file.read()
     storage = get_storage(Path(os.environ.get("LMS_DATA", "data")))
     ext = Path(file.filename or "contest.xlsx").suffix.lower()
-    if ext not in (".xlsx", ".xlsm"):
+    if ext not in (".xlsx", ".xlsm", ".docx", ".pptx"):
         ext = ".xlsx"
     key = f"live_workbooks/{room_id}{ext}"
-    storage.put_bytes(key, raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    storage.put_bytes(key, raw, _mime_for_office_ext(ext))
     db.execute("UPDATE rooms SET workbook_key = ? WHERE id = ?", (key, room_id))
     db.commit()
     return {"ok": True, "workbookKey": key}

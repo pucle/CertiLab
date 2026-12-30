@@ -87,7 +87,9 @@ ExcelPractice/
   - Tự động lưu bản snapshot an toàn (không cần nhấn `Ctrl+S`), khóa bài sau khi nộp và tự quay về Trang chủ.
   - Thoát sạch tiến trình khi đóng và ghi nhận lỗi toàn cục vào **`crash.log`**.
   - Lưu dữ liệu người dùng tập trung tại **`%LOCALAPPDATA%\CertiLab`** (tự động migrate một chiều từ `%LOCALAPPDATA%\MosPractice` và `\ExcelPractice`).
-- **Tích hợp Live Game trong Excel:** tab **Practice → Thi đấu (PIN)** mở khung dock phải `370px`, tự tải workbook mẫu `.xlsx` của trận, tự mở đúng sheet và nộp trực tiếp qua `SaveCopyAs` để server chấm.
+- **Tích hợp Live Game thực hành 3 môn (Word · Excel · PowerPoint):**
+  - Trong **CertiLab Desktop**: nút **Thi đấu (PIN)** mở thẳng **`LiveDesktopForm`** (dock đáy `250px`), tự tải tài liệu mẫu `.docx` / `.pptx` / `.xlsx` của phòng, mở bằng `OfficeComHost.OpenDocumentBottomDocked`, chụp bản sao RAM trực tiếp (`SaveSnapshot`, **không cần nhấn `Ctrl+S`**) và gửi chấm server realtime kèm đồng bộ đồng hồ & bảng xếp hạng.
+  - Trong **Excel Add-in**: tab **Practice → Thi đấu (PIN)** mở khung dock phải `370px`, tự tải workbook mẫu `.xlsx`, tự mở đúng sheet và nộp trực tiếp qua `SaveCopyAs` để server chấm.
 
 ---
 

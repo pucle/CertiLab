@@ -270,12 +270,49 @@ public sealed class LiveHttpClient : IDisposable
         return JsonSerializer.Deserialize<LiveAnswerResult>(body, ExamJson.Read)!;
     }
 
+    public async Task<string> DownloadRoomDocumentAsync(string roomId, string playerToken, string destDir, string fileStem)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/api/live/rooms/{Uri.EscapeDataString(roomId)}/workbook");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", playerToken);
+        var resp = await _http.SendAsync(req);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var body = await resp.Content.ReadAsStringAsync();
+            throw new HttpRequestException(ExtractError(body, (int)resp.StatusCode));
+        }
+        var ext = ".xlsx";
+        var dispFile = resp.Content.Headers.ContentDisposition?.FileNameStar
+            ?? resp.Content.Headers.ContentDisposition?.FileName?.Trim('"');
+        if (!string.IsNullOrWhiteSpace(dispFile))
+        {
+            var parsedExt = Path.GetExtension(dispFile).ToLowerInvariant();
+            if (parsedExt is ".xlsx" or ".xlsm" or ".docx" or ".pptx") ext = parsedExt;
+        }
+        else
+        {
+            var media = resp.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+            if (media.Contains("wordprocessingml")) ext = ".docx";
+            else if (media.Contains("presentationml")) ext = ".pptx";
+        }
+        Directory.CreateDirectory(destDir);
+        var destPath = Path.Combine(destDir, $"{fileStem}{ext}");
+        await File.WriteAllBytesAsync(destPath, await resp.Content.ReadAsByteArrayAsync());
+        return destPath;
+    }
+
     public async Task<LiveAnswerResult> SubmitPracticalAsync(string roomId, string playerToken, int questionIndex, string workbookPath)
     {
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent(questionIndex.ToString()), "questionIndex");
         var bytes = new ByteArrayContent(await File.ReadAllBytesAsync(workbookPath));
-        bytes.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        var ext = Path.GetExtension(workbookPath).ToLowerInvariant();
+        var mime = ext switch
+        {
+            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            _ => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        };
+        bytes.Headers.ContentType = new MediaTypeHeaderValue(mime);
         form.Add(bytes, "file", Path.GetFileName(workbookPath));
 
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/live/rooms/{Uri.EscapeDataString(roomId)}/answer-practical");

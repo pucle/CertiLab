@@ -65,7 +65,7 @@ function downloadText(filename: string, text: string, mime = 'text/plain;charset
 
 const QTYPE_LABEL: Record<string, string> = {
   mcq_single: 'Trắc nghiệm 1 đáp án', mcq_multi: 'Nhiều đáp án', true_false: 'Đúng / Sai',
-  short_text: 'Điền từ ngắn', order: 'Sắp xếp', excel_task: 'Thực hành Excel',
+  short_text: 'Điền từ ngắn', order: 'Sắp xếp', excel_task: 'Thực hành Excel', word_task: 'Thực hành Word', powerpoint_task: 'Thực hành PowerPoint',
 };
 const DIFF: Record<string, [string, string]> = { easy: ['Dễ', 'ok'], medium: ['Trung bình', ''], hard: ['Khó', 'bad'] };
 
@@ -161,7 +161,7 @@ export function QuestionsPage() {
     } else if (q.qType === 'order') {
       setOptionsText((q.payload?.correctOrder || q.payload?.items || []).join('\n'));
       setCorrectText('');
-    } else if (q.qType === 'excel_task') {
+    } else if (q.qType === 'excel_task' || q.qType === 'word_task' || q.qType === 'powerpoint_task') {
       setOptionsText('');
       setCorrectText('');
     } else {
@@ -198,7 +198,7 @@ export function QuestionsPage() {
               }
             : qType === 'order'
               ? { prompt: title, items: options, correctOrder: options }
-              : qType === 'excel_task'
+              : qType === 'excel_task' || qType === 'word_task' || qType === 'powerpoint_task'
                 ? { prompt: title }
                 : {
                     prompt: title,
@@ -307,7 +307,8 @@ export function QuestionsPage() {
 
   const openNew = () => { resetForm(); setFormOpen(true); };
   const closeForm = () => { resetForm(); setFormOpen(false); };
-  const practiceCount = items.filter((q) => q.qType === 'excel_task').length;
+  const isPracticeType = (t: string) => t === 'excel_task' || t === 'word_task' || t === 'powerpoint_task';
+  const practiceCount = items.filter((q) => isPracticeType(q.qType)).length;
 
   return (
     <div>
@@ -408,7 +409,7 @@ export function QuestionsPage() {
                       <td><input type="checkbox" aria-label={`Chọn ${q.title}`} checked={selectedIds.includes(q.id)} onChange={() => toggleSelect(q.id)} /></td>
                       <td style={{ maxWidth: 420 }}><b>{q.title}</b></td>
                       <td><span className="pill" style={{ background: appStyle.background, color: appStyle.color, fontWeight: 700 }}>{appStyle.label}</span></td>
-                      <td><span className={`pill ${q.qType === 'excel_task' ? 'ok' : ''}`}>{QTYPE_LABEL[q.qType] || q.qType}</span></td>
+                      <td><span className={`pill ${isPracticeType(q.qType) ? 'ok' : ''}`}>{QTYPE_LABEL[q.qType] || q.qType}</span></td>
                       <td className="muted">{q.topicTag || '—'}</td>
                       <td><span className={`pill ${dc}`}>{dl}</span></td>
                       <td className="num">{q.points}</td>
@@ -447,6 +448,8 @@ export function QuestionsPage() {
                 <option value="short_text">Điền từ ngắn</option>
                 <option value="order">Sắp xếp thứ tự</option>
                 <option value="excel_task">Thực hành Excel (chấm bằng Grader)</option>
+                <option value="word_task">Thực hành Word (chấm bằng Grader)</option>
+                <option value="powerpoint_task">Thực hành PowerPoint (chấm bằng Grader)</option>
               </select>
             </label>
             <label className="field">
@@ -485,13 +488,13 @@ export function QuestionsPage() {
                 </button>
               ))}
             </div>
-            {qType !== 'excel_task' && qType !== 'short_text' && (
+            {!isPracticeType(qType) && qType !== 'short_text' && (
               <label className="field">
                 <span>{qType === 'order' ? 'Các bước theo đúng thứ tự (mỗi dòng 1 bước)' : 'Các lựa chọn (mỗi dòng 1 đáp án)'}</span>
                 <textarea rows={4} value={optionsText} onChange={(e) => setOptionsText(e.target.value)} />
               </label>
             )}
-            {qType !== 'excel_task' && qType !== 'order' && (
+            {!isPracticeType(qType) && qType !== 'order' && (
               <label className="field">
                 <span>
                   {qType === 'short_text'

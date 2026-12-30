@@ -101,8 +101,9 @@ def grade_task_workbook(
     project_id: str = "",
     task_id: str = "",
     tmp_dir: Path | None = None,
+    app_kind: str = "",
 ) -> dict[str, Any]:
-    """Run `mospractice-cli grade-task` against an Office file for a single task."""
+    """Run `mospractice-cli grade-task` against an Office file (.xlsx/.docx/.pptx) for a single task."""
     cli = get_cli_cmd()
     if not cli:
         raise RuntimeError("Server chưa cấu hình MOSPRACTICE_CLI")
@@ -111,6 +112,8 @@ def grade_task_workbook(
     spec_file: Path | None = None
     try:
         cmd = [*cli, "grade-task", "--file", str(workbook_path), "--json"]
+        if app_kind:
+            cmd.extend(["--app", app_kind])
         if task_spec is not None:
             work = tmp_dir or workbook_path.parent
             spec_file = work / f"task_spec_{uuid.uuid4().hex[:12]}.json"

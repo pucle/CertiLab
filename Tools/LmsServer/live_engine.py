@@ -19,7 +19,30 @@ from auth import issue_token
 from db import DbConn, get_db
 from game_modes import get_mode
 from grader_bridge import build_workbook_from_spec, grade_task_workbook
-from live_analytics import compute_match_badges, log_room_audit, record_match_profiles, verify_xlsx_workbook
+from live_analytics import compute_match_badges, log_room_audit, record_match_profiles, verify_office_document
+
+
+def _app_for_qtype(q_type: str | None) -> str:
+    qt = (q_type or "").strip().lower()
+    if qt in ("word_task", "docx_task"):
+        return "word"
+    if qt in ("powerpoint_task", "ppt_task", "pptx_task"):
+        return "powerpoint"
+    if qt == "excel_task":
+        return "excel"
+    return ""
+
+
+def _is_practical_qtype(q_type: str | None) -> bool:
+    return bool(_app_for_qtype(q_type))
+
+
+def _ext_for_app(app_kind: str) -> str:
+    if app_kind == "word":
+        return ".docx"
+    if app_kind == "powerpoint":
+        return ".pptx"
+    return ".xlsx"
 from quiz_grader import grade_quiz_answer, reveal_payload, sanitize_question_for_client
 from scoring import compute_question_score, resolve_room_settings
 from storage import get_storage
@@ -425,8 +448,8 @@ def _build_room_workbook(questions: list[dict[str, Any]], room_id: str) -> tuple
 
 
 def _resolve_room_type(questions: list[dict[str, Any]], requested_type: str = "") -> str:
-    has_practice = any(q.get("qType") == "excel_task" for q in questions)
-    has_quiz = any(q.get("qType") != "excel_task" for q in questions)
+    has_practice = any(_is_practical_qtype(q.get("qType")) for q in questions)
+    has_quiz = any(not _is_practical_qtype(q.get("qType")) for q in questions)
     rt = (requested_type or "").strip()
     if rt == "live_quiz":
         if has_practice:
@@ -436,7 +459,7 @@ def _resolve_room_type(questions: list[dict[str, Any]], requested_type: str = ""
         if os.environ.get("ENABLE_PRACTICE_LIVE", "true").lower() != "true":
             raise HTTPException(403, "Tính năng MOS Practice Live đang tắt trên server.")
         if has_quiz or not has_practice:
-            raise HTTPException(400, "Phòng MOS Practice Live chỉ nhận câu hỏi thực hành Excel (excel_task).")
+            raise HTTPException(400, "Phòng MOS Practice Live chỉ nhận câu hỏi thực hành (excel_task / word_task / powerpoint_task).")
         return "practice_live"
     if rt:
         raise HTTPException(400, "roomType phải là live_quiz hoặc practice_live")
@@ -687,7 +710,7 @@ def _answer_counts(raw_q: dict[str, Any], q_answers: list[dict[str, Any]]) -> li
 def _question_duration_sec(q: dict[str, Any], settings: dict[str, Any]) -> int:
     if q.get("timeLimitSec"):
         return max(5, int(q["timeLimitSec"]))
-    if q.get("qType") == "excel_task":
+    if _is_practical_qtype(q.get("qType")):
         return max(10, int(settings.get("practicalTimeSec", 90)))
     return max(5, int(settings.get("questionTimeSec", 25)))
 
@@ -1469,21 +1492,22 @@ def _submit_player_answer_sync(
     limit_sec = _question_duration_sec(raw_q, settings)
     response_ms = max(100, min(limit_sec * 1000, int((now - started).total_seconds() * 1000)))
 
-    is_practical = q_type == "excel_task"
+    practical_app = _app_for_qtype(q_type)
+    is_practical = bool(practical_app)
     criteria_details: list[dict[str, Any]] = []
     if is_practical:
         if not workbook_bytes:
-            raise HTTPException(400, "Câu thực hành cần gửi kèm file workbook từ Excel Add-in")
-        expected_sheet = str((raw_q.get("payload") or {}).get("sheet") or "")
+            raise HTTPException(400, "Câu thực hành cần gửi kèm file tài liệu Office từ CertiLab / Add-in")
+        expected_sheet = str((raw_q.get("payload") or {}).get("sheet") or "") if practical_app == "excel" else ""
         try:
-            verify_xlsx_workbook(workbook_bytes, expected_sheet=expected_sheet)
+            verify_office_document(workbook_bytes, app_kind=practical_app, expected_sheet=expected_sheet)
         except HTTPException as ex:
-            log_room_audit(db, player_id, "workbook_verification_failed", room_id, {"qIndex": q_index, "reason": ex.detail})
+            log_room_audit(db, player_id, "workbook_verification_failed", room_id, {"qIndex": q_index, "app": practical_app, "reason": ex.detail})
             raise
         with tempfile.TemporaryDirectory() as td:
-            wb_path = Path(td) / "live_work.xlsx"
+            wb_path = Path(td) / f"live_work{_ext_for_app(practical_app)}"
             wb_path.write_bytes(workbook_bytes)
-            gr = grade_task_workbook(wb_path, task_spec=raw_q.get("graderSpec") or {}, tmp_dir=Path(td))
+            gr = grade_task_workbook(wb_path, task_spec=raw_q.get("graderSpec") or {}, tmp_dir=Path(td), app_kind=practical_app)
             is_correct = bool(gr.get("correct"))
             passed_c = int(gr.get("criteriaPassed") or 0)
             total_c = max(1, int(gr.get("criteriaTotal") or 1))

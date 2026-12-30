@@ -266,6 +266,27 @@ def export_room_report_csv(report: dict[str, Any]) -> str:
     return "\ufeff" + buf.getvalue()
 
 
+def verify_office_document(raw_bytes: bytes, app_kind: str = "excel", expected_sheet: str = "") -> list[str]:
+    """Validate uploaded OOXML file structure for Excel (.xlsx), Word (.docx), or PowerPoint (.pptx)."""
+    app = (app_kind or "excel").strip().lower()
+    if app == "excel":
+        return verify_xlsx_workbook(raw_bytes, expected_sheet=expected_sheet)
+    if not raw_bytes or len(raw_bytes) < 100:
+        raise HTTPException(400, f"File {app} không hợp lệ hoặc quá nhỏ")
+    required_part = "word/document.xml" if app == "word" else "ppt/presentation.xml"
+    label = "Word (.docx)" if app == "word" else "PowerPoint (.pptx)"
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+            names = set(z.namelist())
+            if "[Content_Types].xml" not in names or required_part not in names:
+                raise HTTPException(400, f"File tải lên không phải tài liệu {label} hợp lệ")
+            return []
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, f"Không đọc được cấu trúc file {label}")
+
+
 def verify_xlsx_workbook(raw_bytes: bytes, expected_sheet: str = "") -> list[str]:
     """Validate uploaded Excel file structure and optional target worksheet presence."""
     if not raw_bytes or len(raw_bytes) < 100:
