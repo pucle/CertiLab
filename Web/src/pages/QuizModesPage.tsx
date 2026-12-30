@@ -363,22 +363,34 @@ export function QuizModesPage({ onNavigate }: { onNavigate?: (tab: 'live-host' |
                   const picked = demoPicked !== null;
                   const isCorrect = idx === q.correct;
                   const isMine = idx === demoPicked;
-                  let bg = undefined;
-                  let border = undefined;
+                  let bg = '#FFFFFF';
+                  let fg = '#0F172A';
+                  let border = '1px solid #CBD5E1';
                   if (picked && isCorrect) {
                     bg = '#E8F5EE';
-                    border = '1px solid #107C41';
+                    fg = '#0B5E31';
+                    border = '2px solid #107C41';
                   } else if (picked && isMine && !isCorrect) {
                     bg = '#FDECEC';
-                    border = '1px solid #C50F1F';
+                    fg = '#991B1B';
+                    border = '2px solid #C50F1F';
                   }
                   return (
                     <button
                       key={opt}
                       type="button"
                       disabled={picked}
-                      className="btn"
-                      style={{ justifyContent: 'flex-start', padding: '12px 14px', height: 'auto', background: bg, border }}
+                      className="btn ghost"
+                      style={{
+                        justifyContent: 'flex-start',
+                        padding: '12px 14px',
+                        height: 'auto',
+                        background: bg,
+                        color: fg,
+                        border,
+                        opacity: 1,
+                        fontWeight: 600,
+                      }}
                       onClick={() => {
                         setDemoPicked(idx);
                         if (idx === q.correct) setDemoScore((s) => s + 1000);

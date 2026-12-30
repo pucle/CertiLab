@@ -560,7 +560,7 @@ export function StrictAuthoringPanel({
             {JSON.stringify(understanding, null, 2)}
           </pre>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, fontSize: 13.5 }}>
-            <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+            <input type="checkbox" style={{ width: 'auto', flexShrink: 0 }} checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
             <span>Tôi đã đọc và xác nhận logic chấm trên là chính xác.</span>
           </label>
           <div style={{ marginTop: 10 }}>

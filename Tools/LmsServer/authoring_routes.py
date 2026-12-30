@@ -833,19 +833,34 @@ def validate_authoring_strict(req: ValidateStrictReq, user=Depends(_require_auth
 
 
 def _extract_xlsx_sheets(raw_bytes: bytes) -> list[str]:
+    import io
     sheets: list[str] = []
-    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=True) as tf:
-        tf.write(raw_bytes)
-        tf.flush()
-        with zipfile.ZipFile(tf.name, "r") as z:
-            if "xl/workbook.xml" in z.namelist():
-                wb = ET.fromstring(z.read("xl/workbook.xml"))
-                for el in wb.iter():
-                    if el.tag.endswith("}sheet"):
-                        nm = el.attrib.get("name", "")
-                        if nm:
-                            sheets.append(nm)
+    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as z:
+        if "xl/workbook.xml" in z.namelist():
+            wb = ET.fromstring(z.read("xl/workbook.xml"))
+            for el in wb.iter():
+                if el.tag.endswith("}sheet"):
+                    nm = el.attrib.get("name", "")
+                    if nm:
+                        sheets.append(nm)
     return sheets
+
+
+_MAX_AUDIT_UPLOAD_BYTES = int(
+    __import__("os").environ.get("MAX_AUDIT_UPLOAD_BYTES", str(25 * 1024 * 1024))
+)
+_AUDIT_RATE_LIMIT = int(__import__("os").environ.get("AUDIT_RATE_LIMIT_PER_MIN", "15"))
+_AUDIT_RATE_BUCKETS: dict[str, list[float]] = {}
+
+
+def _check_audit_rate_limit(uid: str) -> None:
+    import time
+    now = time.monotonic()
+    arr = [t for t in _AUDIT_RATE_BUCKETS.get(uid, []) if now - t < 60.0]
+    if len(arr) >= _AUDIT_RATE_LIMIT:
+        raise HTTPException(429, f"Bạn đã gọi kiểm định quá {_AUDIT_RATE_LIMIT} lần/phút. Vui lòng đợi giây lát.")
+    arr.append(now)
+    _AUDIT_RATE_BUCKETS[uid] = arr
 
 
 @router.post("/audit-pair")
@@ -857,13 +872,18 @@ async def audit_starter_and_solved_pair(
 ):
     """Verify practical exam invariant: starter file must score 0 pts, solved file must score full pts."""
     import grader_bridge
+    _check_audit_rate_limit(_uid(user))
     try:
         exam_obj = json.loads(exam_json)
     except Exception as ex:
         raise HTTPException(400, f"exam_json không hợp lệ: {ex}")
 
-    s_bytes = await starter_file.read()
-    a_bytes = await solved_file.read()
+    s_bytes = await starter_file.read(_MAX_AUDIT_UPLOAD_BYTES + 1)
+    if len(s_bytes) > _MAX_AUDIT_UPLOAD_BYTES:
+        raise HTTPException(413, f"File dữ liệu gốc vượt quá giới hạn {_MAX_AUDIT_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    a_bytes = await solved_file.read(_MAX_AUDIT_UPLOAD_BYTES + 1)
+    if len(a_bytes) > _MAX_AUDIT_UPLOAD_BYTES:
+        raise HTTPException(413, f"File đáp án vượt quá giới hạn {_MAX_AUDIT_UPLOAD_BYTES // (1024 * 1024)} MB.")
     app_norm = str(exam_obj.get("app") or "excel").strip().lower()
     ext = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}.get(app_norm, ".xlsx")
 
@@ -901,10 +921,10 @@ async def audit_starter_and_solved_pair(
                 try:
                     sr = grader_bridge.grade_task_workbook(sp, task)
                     ar = grader_bridge.grade_task_workbook(ap, task)
-                    s_pts = float(sr.get("earnedPoints", 0))
-                    a_pts = float(ar.get("earnedPoints", 0))
-                    s_mx = float(sr.get("maxPoints", t_max)) or t_max
-                    a_mx = float(ar.get("maxPoints", t_max)) or t_max
+                    s_pts = float(sr.get("earned", sr.get("earnedPoints", 0)))
+                    a_pts = float(ar.get("earned", ar.get("earnedPoints", 0)))
+                    s_mx = float(sr.get("max", sr.get("maxPoints", t_max))) or t_max
+                    a_mx = float(ar.get("max", ar.get("maxPoints", t_max))) or t_max
                 except Exception as ex:
                     grader_unavailable = True
                     s_pts, a_pts, s_mx, a_mx = -1.0, -1.0, t_max, t_max
