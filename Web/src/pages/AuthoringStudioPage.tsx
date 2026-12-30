@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, UserInfo } from '../api/client';
 import { HelpTip } from '../components/HelpTutorial';
+import { StrictAuthoringPanel } from '../components/authoring/StrictAuthoringPanel';
+import { PublishToClassPanel } from '../components/authoring/PublishToClassPanel';
 
 type SubjectApp = 'excel' | 'word' | 'powerpoint';
-type StudioTab = 'exams' | 'recorder' | 'compose' | 'analysis' | 'inbox';
+type StudioTab = 'strict' | 'exams' | 'recorder' | 'compose' | 'analysis' | 'inbox';
 
 interface SubjectConfig {
   app: SubjectApp;
@@ -69,7 +71,7 @@ const SUBJECT_CONFIGS: Record<SubjectApp, SubjectConfig> = {
 export function AuthoringStudioPage({ user }: { user: UserInfo }) {
   // Phase 5 Step 1: Mandatory Subject Picker before entering the subject-themed editor
   const [selectedApp, setSelectedApp] = useState<SubjectApp | null>(null);
-  const [tab, setTab] = useState<StudioTab>('exams');
+  const [tab, setTab] = useState<StudioTab>('strict');
   const [exams, setExams] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
   const [validationRes, setValidationRes] = useState<{ valid: boolean; errors: string[]; warnings: string[] } | null>(null);
@@ -100,6 +102,25 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
   const [inboxItems, setInboxItems] = useState<any[]>([]);
   const [inboxChoices, setInboxChoices] = useState<Record<string, SubjectApp>>({});
   const [inboxSelected, setInboxSelected] = useState<Record<string, boolean>>({});
+
+  // Live check catalog counts (single source of truth from Core/CheckSpecs.cs)
+  const [liveCounts, setLiveCounts] = useState<Record<SubjectApp, number>>({ excel: 19, word: 5, powerpoint: 3 });
+  const [auditToken, setAuditToken] = useState('');
+  const [starterSha256, setStarterSha256] = useState('');
+
+  useEffect(() => {
+    apiFetch<any>('/api/authoring/catalog')
+      .then((d) => {
+        if (d?.byApp) {
+          setLiveCounts({
+            excel: (d.byApp.excel || []).length,
+            word: (d.byApp.word || []).length,
+            powerpoint: (d.byApp.powerpoint || []).length,
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const isStaff = user.role === 'admin' || user.role === 'teacher';
   const cfg = selectedApp ? SUBJECT_CONFIGS[selectedApp] : null;
@@ -183,6 +204,8 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
           is_public: isPublic,
           summary: `Khởi tạo từ Authoring Studio (${SUBJECT_CONFIGS[selectedApp].examCode})`,
           exam: composedExam || { app: selectedApp, projects: [] },
+          audit_token: auditToken,
+          starter_sha256: starterSha256,
         }),
       });
       setMsg(`Đã lưu đề "${res.title}" (v${res.version}, mã ${res.id}).`);
@@ -324,7 +347,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
                     <span style={{ fontWeight: 700, fontSize: 12, padding: '3px 9px', borderRadius: 999, background: s.softBg, color: s.color }}>
                       {s.examCode} · {s.ext}
                     </span>
-                    <span className="muted" style={{ fontSize: 12 }}>{s.checks.length} kiểu check</span>
+                    <span className="muted" style={{ fontSize: 12 }}>{liveCounts[app]} kiểu check</span>
                   </div>
                   <h2 style={{ margin: '0 0 6px', fontSize: 20, color: s.color }}>{s.name}</h2>
                   <p className="muted" style={{ fontSize: 13.5, lineHeight: 1.5, margin: '0 0 12px' }}>{s.desc}</p>
@@ -373,7 +396,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
             <h1 style={{ margin: 0, fontSize: 20 }}>Authoring Studio — {cfg.name}</h1>
           </div>
           <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
-            Đang hiển thị riêng {cfg.checks.length} kiểu check OOXML và {cfg.objectives.length} nhóm mục tiêu của {cfg.examCode}.
+            Đang hiển thị riêng {liveCounts[selectedApp]} kiểu kiểm tra OOXML và {cfg.objectives.length} nhóm mục tiêu của {cfg.examCode}.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -384,6 +407,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
         {([
+          ['strict', 'Soạn đề chuẩn (Biểu mẫu / Dàn ý / Prompt)'],
           ['exams', `Quản lý đề ${cfg.examCode}`],
           ['recorder', `Ghi lời giải (${cfg.ext})`],
           ['compose', 'Ghép đề & Biến thể'],
@@ -395,7 +419,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
             type="button"
             className={`btn ${tab === k ? 'primary' : ''}`}
             style={tab === k ? { background: cfg.color, borderColor: cfg.color } : undefined}
-            onClick={() => setTab(k)}
+            onClick={() => { setTab(k); setMsg(''); setValidationRes(null); }}
           >
             {label}
           </button>
@@ -414,6 +438,25 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
           {validationRes.errors.map((e, i) => <div key={i} style={{ color: '#C50F1F', marginTop: 4 }}>• {e}</div>)}
           {validationRes.warnings.map((w, i) => <div key={i} className="muted" style={{ marginTop: 4 }}>• Cảnh báo: {w}</div>)}
         </div>
+      )}
+
+      {tab === 'strict' && (
+        <StrictAuthoringPanel
+          app={selectedApp}
+          accentColor={cfg.color}
+          onConfirmedDocument={(k, doc, token, sha) => {
+            if (k === 'practice' && doc) {
+              setComposedExam(doc);
+              setAuditToken(token || '');
+              setStarterSha256(sha || '');
+              setTitle(doc.title || title);
+              setTab('exams');
+              setMsg('Đã xác nhận logic chấm ("Máy hiểu như sau"). Bấm "Lưu phiên bản đề" để lưu.');
+            } else if (k === 'quiz' && doc) {
+              setMsg(`Đã xác nhận đề Quiz "${doc.title || ''}" (${(doc.questions || []).length} câu).`);
+            }
+          }}
+        />
       )}
 
       {tab === 'exams' && (
@@ -468,6 +511,18 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
                 ))}
               </div>
             )}
+          </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <PublishToClassPanel
+              app={selectedApp}
+              accentColor={cfg.color}
+              examTitle={title}
+              examDoc={composedExam}
+              onPublished={(info) => {
+                setMsg(`Đã xuất bản & giao đề v${info.version} (examSetId: ${info.examSetId}).`);
+                loadExams(selectedApp);
+              }}
+            />
           </div>
         </div>
       )}
@@ -528,6 +583,18 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
                 {JSON.stringify(variantPreview, null, 2)}
               </pre>
             )}
+          </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <PublishToClassPanel
+              app={selectedApp}
+              accentColor={cfg.color}
+              examTitle={title}
+              examDoc={composedExam}
+              onPublished={(info) => {
+                setMsg(`Đã xuất bản & giao đề v${info.version} (examSetId: ${info.examSetId}).`);
+                loadExams(selectedApp);
+              }}
+            />
           </div>
         </div>
       )}

@@ -150,6 +150,10 @@ internal static class ExamSessionController
             ? $"{subj.Name.Replace("Microsoft ", "")} {subj.ExamCode} · {projWord} {projIdx + 1}/{projCount} · {ExamProgressTracker.FormatHeaderProgressLabel(progSummary, en, includeWholeExam: false)}"
             : $"{subj.Name.Replace("Microsoft ", "")} {subj.ExamCode}";
 
+        var projLabelCompact = exam != null && progSummary != null
+            ? $"{(en ? "P" : "DA")} {projIdx + 1}/{projCount} · {progSummary.Projects[projIdx].CompletedTasks}/{progSummary.Projects[projIdx].TotalTasks}"
+            : $"{subj.ExamCode}";
+
         var summaryBtnLabel = progSummary != null
             ? (en ? $"Summary ({progSummary.CompletedTasks}/{progSummary.TotalTasks})" : $"Tổng quan ({progSummary.CompletedTasks}/{progSummary.TotalTasks})")
             : (en ? "Summary" : "Tổng quan");
@@ -164,6 +168,7 @@ internal static class ExamSessionController
             : "Chưa mở đề thi. Bấm menu '⋯' -> 'Đổi đề...' để bắt đầu.";
         string objText = "";
         string hintText = "";
+        bool hasHint = false;
         string overviewHtml = "";
 
         if (exam != null && projIdx >= 0 && projIdx < exam.Projects.Count)
@@ -202,7 +207,10 @@ internal static class ExamSessionController
                 var hints = en && task.I18n != null && task.I18n.TryGetValue("en", out var thEn) && thEn.Hints is { Count: > 0 }
                     ? thEn.Hints
                     : task.Hints;
-                hintText = hints?.Count > 0 ? string.Join(" ", hints) : (task.Solution ?? "");
+                hintText = hints?.Count > 0
+                    ? string.Join(" ", hints)
+                    : (task.Checks.Select(c => c.Hint).FirstOrDefault(h => !string.IsNullOrWhiteSpace(h)) ?? task.Solution ?? "");
+                hasHint = !string.IsNullOrWhiteSpace(hintText);
             }
         }
 
@@ -213,6 +221,7 @@ internal static class ExamSessionController
             dark = isDark,
             lang = en ? "en" : "vi",
             projectLabel = projLabel,
+            projectLabelCompact = projLabelCompact,
             summaryBtnLabel,
             hasNextProject = exam != null && projIdx + 1 < exam.Projects.Count,
             mode,
@@ -224,7 +233,8 @@ internal static class ExamSessionController
             overviewHtml,
             questionText = qText,
             hintText,
-            hintOpen,
+            hasHint,
+            hintOpen = hintOpen && hasHint,
             isFlagged,
             isDone,
             isSkipped,

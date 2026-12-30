@@ -24,6 +24,7 @@ from live_engine import (
     get_leaderboard,
     hub,
     join_room_by_pin,
+    kick_player,
     lock_current_question,
     pause_room,
     resume_room,
@@ -272,6 +273,16 @@ async def api_finish_room(room_id: str, authorization: str | None = Header(None)
 
 class AssignTeamsIn(BaseModel):
     assignments: dict[str, str] = Field(default_factory=dict)
+
+
+class KickPlayerIn(BaseModel):
+    playerId: str
+
+
+@router.post("/api/live/rooms/{room_id}/kick")
+async def api_kick_player(room_id: str, req: KickPlayerIn, authorization: str | None = Header(None)):
+    host_id, is_admin = _require_room_host(room_id, authorization)
+    return await kick_player(room_id, host_id, req.playerId, is_admin=is_admin)
 
 
 @router.post("/api/live/rooms/{room_id}/teams")

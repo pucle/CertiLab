@@ -917,6 +917,42 @@
         }
       }
     },
+    "/api/authoring/audit-pair": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_audit_starter_and_solved_pair_api_authoring_audit_pair_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/catalog": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
     "/api/authoring/classification/confirm": {
       "post": {
         "params": [
@@ -1130,6 +1166,71 @@
         }
       }
     },
+    "/api/authoring/exams/{exam_id}/projects/{project_id}/starter": {
+      "get": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ],
+          [
+            "path",
+            "project_id",
+            true
+          ],
+          [
+            "query",
+            "version",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/exams/{exam_id}/publish-to-exam-set": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/PublishToExamSetReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
     "/api/authoring/exams/{exam_id}/revisions": {
       "get": {
         "params": [
@@ -1150,6 +1251,122 @@
             "application/json"
           ],
           "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/exams/{exam_id}/upload-starter": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "exam_id",
+            true
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_upload_authoring_starter_asset_api_authoring_exams__exam_id__upload_starter_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/parse-outline": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ParseOutlineReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/prompt": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "kind",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/sample-bundle/{app}/{item}": {
+      "get": {
+        "params": [
+          [
+            "path",
+            "app",
+            true
+          ],
+          [
+            "path",
+            "item",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/samples": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
             "application/json"
           ]
         }
@@ -1193,6 +1410,31 @@
           "application/json",
           {
             "$ref": "#/components/schemas/ValidateExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/validate-strict": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ValidateStrictReq"
           }
         ],
         "responses": {
@@ -1782,6 +2024,36 @@
           ]
         ],
         "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/kick": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/KickPlayerIn"
+          }
+        ],
         "responses": {
           "200": [
             "application/json"
@@ -4406,6 +4678,20 @@
       ],
       "type": "object"
     },
+    "Body_audit_starter_and_solved_pair_api_authoring_audit_pair_post": {
+      "properties": [
+        "exam_json",
+        "project_id",
+        "solved_file",
+        "starter_file"
+      ],
+      "required": [
+        "exam_json",
+        "solved_file",
+        "starter_file"
+      ],
+      "type": "object"
+    },
     "Body_create_assignment_api_admin_assignments_post": {
       "properties": [
         "description",
@@ -4515,6 +4801,17 @@
       ],
       "required": [
         "file"
+      ],
+      "type": "object"
+    },
+    "Body_upload_authoring_starter_asset_api_authoring_exams__exam_id__upload_starter_post": {
+      "properties": [
+        "file",
+        "project_id"
+      ],
+      "required": [
+        "file",
+        "project_id"
       ],
       "type": "object"
     },
@@ -4795,6 +5092,15 @@
       ],
       "type": "object"
     },
+    "KickPlayerIn": {
+      "properties": [
+        "playerId"
+      ],
+      "required": [
+        "playerId"
+      ],
+      "type": "object"
+    },
     "LinkLegacyIn": {
       "properties": [
         "studentCode",
@@ -4841,6 +5147,16 @@
       ],
       "type": "object"
     },
+    "ParseOutlineReq": {
+      "properties": [
+        "kind",
+        "knownFiles",
+        "knownSheets",
+        "text"
+      ],
+      "required": [],
+      "type": "object"
+    },
     "ProfileSettingsReq": {
       "properties": [
         "anonymous_leaderboard",
@@ -4862,6 +5178,16 @@
       "required": [
         "title"
       ],
+      "type": "object"
+    },
+    "PublishToExamSetReq": {
+      "properties": [
+        "class_id",
+        "max_attempts",
+        "mode",
+        "scoring_policy"
+      ],
+      "required": [],
       "type": "object"
     },
     "PvpPairingsIn": {
@@ -4934,12 +5260,15 @@
     "SaveExamReq": {
       "properties": [
         "app",
+        "audit_token",
         "duration_minutes",
         "exam",
         "id",
         "is_public",
         "office_version",
         "passing_score",
+        "project_audits",
+        "starter_sha256",
         "summary",
         "title"
       ],
@@ -5134,6 +5463,18 @@
       "required": [
         "app"
       ],
+      "type": "object"
+    },
+    "ValidateStrictReq": {
+      "properties": [
+        "app",
+        "document",
+        "kind",
+        "knownFiles",
+        "knownSheets",
+        "title"
+      ],
+      "required": [],
       "type": "object"
     },
     "ValidationError": {

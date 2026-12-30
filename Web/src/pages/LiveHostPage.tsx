@@ -51,6 +51,8 @@ export function LiveHostPage() {
   const [eliminatePerRound, setEliminatePerRound] = useState(1);
   const [officialMode, setOfficialMode] = useState(false);
   const [allowLateJoin, setAllowLateJoin] = useState(true);
+  const [shuffleQuestions, setShuffleQuestions] = useState(false);
+  const [shuffleOptions, setShuffleOptions] = useState(false);
 
   const [roomId, setRoomId] = useState(() => ssGet('mp_host_room_id', 'ep_host_room_id') || '');
   const [hostToken, setHostToken] = useState(() => ssGet('mp_host_token', 'ep_host_token') || '');
@@ -144,6 +146,11 @@ export function LiveHostPage() {
           setExamSetId(preSet.id);
           ssDel('mp_host_selected_set', 'ep_host_selected_set');
         }
+        const preMode = ssGet('mp_host_selected_mode');
+        if (preMode) {
+          setMode(preMode);
+          ssDel('mp_host_selected_mode');
+        }
         setPresets(pr.presets || {});
         setModes(pr.modes || []);
         setActiveRooms((rms || []).filter((r) => r.status !== 'finished'));
@@ -162,6 +169,8 @@ export function LiveHostPage() {
         setServerOffsetMs(client.serverOffsetMs);
         if (env.event === 'room_state') setState(env.data);
         else if (env.event === 'player_joined') {
+          setState((s: any) => (s ? { ...s, players: env.data.players, playerCount: env.data.playerCount } : s));
+        } else if (env.event === 'player_kicked') {
           setState((s: any) => (s ? { ...s, players: env.data.players, playerCount: env.data.playerCount } : s));
         } else if (env.event === 'player_connection') {
           setState((s: any) => (s ? { ...s, onlinePlayerIds: env.data.onlinePlayerIds } : s));
@@ -329,6 +338,8 @@ export function LiveHostPage() {
             teamCount,
             teamScoring,
             eliminatePerRound,
+            shuffleQuestions,
+            shuffleOptions,
           },
         }),
       });
@@ -341,11 +352,26 @@ export function LiveHostPage() {
     }
   }
 
+  async function kickPlayer(playerId: string, nickname: string) {
+    if (!window.confirm(`Mời "${nickname}" ra khỏi phòng thi?`)) return;
+    setErr('');
+    try {
+      const res = await apiFetch(`/api/live/rooms/${roomId}/kick`, {
+        method: 'POST',
+        headers: hostToken ? { Authorization: `Bearer ${hostToken}` } : undefined,
+        body: JSON.stringify({ playerId }),
+      });
+      setState(res);
+    } catch (e: any) {
+      setErr(e.message || 'Không thể mời người chơi ra khỏi phòng.');
+    }
+  }
+
   async function assignTeamsAuto() {
     const players: any[] = state?.players || [];
     const assignments: Record<string, string> = {};
     players.forEach((p, idx) => {
-      assignments[p.id] = `T${(idx % teamCount) + 1}`;
+      assignments[p.id] = `team_${(idx % teamCount) + 1}`;
     });
     try {
       const res = await apiFetch(`/api/live/rooms/${roomId}/teams`, {
@@ -577,10 +603,23 @@ export function LiveHostPage() {
                 <input style={{ width: 'auto' }} type="checkbox" checked={officialMode} onChange={(e) => setOfficialMode(e.target.checked)} />
                 <span>Chế độ Thi chính thức (bắt buộc nhập Họ tên + MSSV)</span>
               </label>
-              <label className="row" style={{ marginBottom: 16 }}>
+              <label className="row" style={{ marginBottom: 8 }}>
                 <input style={{ width: 'auto' }} type="checkbox" checked={allowLateJoin} onChange={(e) => setAllowLateJoin(e.target.checked)} />
                 <span>Cho phép học sinh vào muộn khi trận đã bắt đầu</span>
               </label>
+              <label className="row" style={{ marginBottom: 8 }}>
+                <input style={{ width: 'auto' }} type="checkbox" checked={shuffleQuestions} onChange={(e) => setShuffleQuestions(e.target.checked)} />
+                <span>Xáo trộn thứ tự câu hỏi</span>
+              </label>
+              <label className="row" style={{ marginBottom: 16 }}>
+                <input style={{ width: 'auto' }} type="checkbox" checked={shuffleOptions} onChange={(e) => setShuffleOptions(e.target.checked)} />
+                <span>Xáo trộn thứ tự đáp án A/B/C/D</span>
+              </label>
+              <div style={{ marginBottom: 12, fontSize: 13 }}>
+                <a href="/che-do-quiz" style={{ color: 'var(--primary, #1D63D8)', fontWeight: 600 }}>
+                  Xem giới thiệu &amp; chơi thử 6 chế độ Quiz Live →
+                </a>
+              </div>
               <button className="btn lg" disabled={!examSetId} style={{ width: '100%' }}>
                 Tạo phòng &amp; Lấy mã PIN chiếu lớp
               </button>
@@ -771,6 +810,25 @@ export function LiveHostPage() {
                   <AvatarBadge avatar={p.avatar} size={28} />
                   <span>{p.nickname}</span>
                   {p.teamId && <span className="pill ok">{p.teamId}</span>}
+                  <button
+                    type="button"
+                    title={`Mời ${p.nickname} ra khỏi phòng`}
+                    onClick={() => kickPlayer(p.id, p.nickname)}
+                    style={{
+                      background: 'rgba(255,255,255,0.16)',
+                      border: 'none',
+                      color: '#fff',
+                      borderRadius: 999,
+                      width: 20,
+                      height: 20,
+                      cursor: 'pointer',
+                      fontSize: 12,
+                      lineHeight: '20px',
+                      padding: 0,
+                    }}
+                  >
+                    ×
+                  </button>
                 </div>
               ))}
               {state.playerCount === 0 && <div style={{ opacity: 0.75 }}>Đang chờ thí sinh nhập mã PIN tham gia...</div>}

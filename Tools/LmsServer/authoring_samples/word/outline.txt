@@ -1,0 +1,14 @@
+Tiêu đề: Đề mẫu Word — Tiêu đề báo cáo
+Môn: word
+Thời lượng: 20
+Mốc đạt: 700
+
+Project: Báo cáo Word mẫu
+File gốc: starter.docx
+File đáp án: solved.docx
+
+Câu: Thêm đoạn văn chứa 'Bao cao CertiLab 2026' ở cuối tài liệu.
+Loại kiểm tra: wordTextContains
+Kết quả mong đợi: Bao cao CertiLab 2026
+Điểm: 10
+Gợi ý: Gõ đúng cụm từ Bao cao CertiLab 2026

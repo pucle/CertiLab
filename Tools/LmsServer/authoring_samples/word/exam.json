@@ -1,0 +1,30 @@
+{
+  "id": "sample-word-authoring",
+  "app": "word",
+  "title": "Đề mẫu Word — Tiêu đề báo cáo",
+  "durationMinutes": 20,
+  "passingScore": 700,
+  "projects": [
+    {
+      "id": "p1",
+      "title": "Báo cáo Word mẫu",
+      "template": "starter.docx",
+      "tasks": [
+        {
+          "id": "t1",
+          "text": "Thêm đoạn văn chứa 'Bao cao CertiLab 2026' ở cuối tài liệu.",
+          "hints": [
+            "Gõ đúng cụm từ Bao cao CertiLab 2026"
+          ],
+          "checks": [
+            {
+              "type": "wordTextContains",
+              "expected": "Bao cao CertiLab 2026",
+              "points": 10
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -65,6 +65,47 @@ class SaveExamReq(BaseModel):
     is_public: bool = False
     summary: str = "Cập nhật đề"
     exam: dict[str, Any]
+    audit_token: str = ""
+    starter_sha256: str = ""
+    project_audits: list[dict[str, str]] = []
+
+
+def _project_audit_hash(app_norm: str, proj: dict[str, Any]) -> str:
+    """Canonical SHA-256 digest of a single project's grading structure."""
+    canonical = {
+        "app": app_norm,
+        "id": proj.get("id") or "",
+        "template": proj.get("template") or "",
+        "tasks": [
+            {"id": t.get("id") or "", "checks": t.get("checks") or []}
+            for t in (proj.get("tasks") or [])
+        ],
+    }
+    raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _exam_audit_hash(exam_obj: dict[str, Any]) -> str:
+    """Canonical SHA-256 digest of practical exam grading structure (app, projects, tasks, checks)."""
+    canonical = {
+        "app": str(exam_obj.get("app") or "").strip().lower(),
+        "projects": [
+            {
+                "id": p.get("id") or "",
+                "template": p.get("template") or "",
+                "tasks": [
+                    {
+                        "id": t.get("id") or "",
+                        "checks": t.get("checks") or [],
+                    }
+                    for t in (p.get("tasks") or [])
+                ],
+            }
+            for p in (exam_obj.get("projects") or [])
+        ],
+    }
+    raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 @router.get("/exams")
@@ -100,6 +141,110 @@ def save_authoring_exam(req: SaveExamReq, user=Depends(_require_author)):
     exam_payload["title"] = req.title.strip()
     exam_payload["durationMinutes"] = req.duration_minutes
     exam_payload["passingScore"] = req.passing_score
+
+    # Server-enforced publish gate: public practical exams must pass strict validation AND matching audit_token (bound to examHash + starterSha256)
+    has_practical_tasks = any(
+        bool(p.get("tasks")) for p in (exam_payload.get("projects") or [])
+    )
+    if req.is_public and has_practical_tasks:
+        val_errs = [
+            e for e in _ao().validate_practice_exam_strict(exam_payload)
+            if e.get("severity") != "warning"
+        ]
+        if val_errs:
+            raise HTTPException(
+                400,
+                f"Đề chưa hợp lệ ({len(val_errs)} lỗi), không thể xuất bản công khai: {val_errs[0].get('reasonVi')}",
+            )
+        from auth import decode_token
+        practical_projects = [p for p in (exam_payload.get("projects") or []) if p.get("tasks")]
+        if len(practical_projects) > 1:
+            if not req.project_audits:
+                raise HTTPException(
+                    400,
+                    f"Đề có {len(practical_projects)} project: bắt buộc kiểm định riêng từng project (thiếu project_audits).",
+                )
+            audit_map = {str(a.get("projectId") or ""): a for a in req.project_audits}
+            audited_meta: dict[str, dict[str, str]] = {}
+            for proj in practical_projects:
+                pid = str(proj.get("id") or "")
+                entry = audit_map.get(pid)
+                if not entry or not entry.get("auditToken") or not entry.get("starterSha256"):
+                    raise HTTPException(
+                        400,
+                        f"Project '{proj.get('title') or pid}' chưa được kiểm định cặp file hoặc thiếu SHA-256 file gốc.",
+                    )
+                try:
+                    claims = decode_token(str(entry["auditToken"]))
+                except Exception:
+                    raise HTTPException(400, f"Chứng nhận kiểm định của project '{pid}' không hợp lệ hoặc đã hết hạn.")
+                exp_p_hash = _project_audit_hash(app_norm, proj)
+                tok_sha = str(claims.get("starterSha256") or "").strip().lower()
+                sub_sha = str(entry.get("starterSha256") or "").strip().lower()
+                if (
+                    claims.get("typ") != "exam_audit"
+                    or not claims.get("ok")
+                    or claims.get("uid") != uid
+                    or str(claims.get("projectId") or "") != pid
+                    or str(claims.get("projectHash") or "") != exp_p_hash
+                    or not tok_sha
+                    or sub_sha != tok_sha
+                ):
+                    raise HTTPException(
+                        400,
+                        f"Project '{proj.get('title') or pid}' đã thay đổi nội dung hoặc file gốc sau lần kiểm định. Vui lòng kiểm định lại.",
+                    )
+                audited_meta[pid] = {"starterSha256": tok_sha, "projectHash": exp_p_hash}
+            exam_payload["auditedProjects"] = audited_meta
+        else:
+            if not req.audit_token:
+                raise HTTPException(
+                    400,
+                    "Không thể xuất bản công khai: đề thực hành bắt buộc phải kiểm định cặp file gốc (0 điểm) / đáp án (đủ điểm) trước khi xuất bản.",
+                )
+            try:
+                claims = decode_token(req.audit_token)
+            except Exception:
+                raise HTTPException(400, "Chứng nhận kiểm định cặp file không hợp lệ hoặc đã hết hạn. Vui lòng kiểm định lại.")
+            expected_hash = _exam_audit_hash(exam_payload)
+            tok_starter_sha = str(claims.get("starterSha256") or "").strip().lower()
+            if (
+                claims.get("typ") != "exam_audit"
+                or not claims.get("ok")
+                or claims.get("uid") != uid
+                or claims.get("examHash") != expected_hash
+                or not tok_starter_sha
+            ):
+                raise HTTPException(
+                    400,
+                    "Nội dung đề đã thay đổi sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file trước khi xuất bản.",
+                )
+            submitted_starter_sha = (req.starter_sha256 or "").strip().lower()
+            if not submitted_starter_sha:
+                raise HTTPException(
+                    400,
+                    "Thiếu mã băm SHA-256 của file gốc khi xuất bản đề thực hành. Vui lòng kiểm định lại cặp file trước khi xuất bản.",
+                )
+            if submitted_starter_sha != tok_starter_sha:
+                raise HTTPException(
+                    400,
+                    "File gốc đã thay đổi (lệch mã băm SHA-256) sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file.",
+                )
+            for proj in practical_projects:
+                p_sha = str(proj.get("templateSha256") or "").strip().lower()
+                if p_sha and p_sha != tok_starter_sha:
+                    raise HTTPException(
+                        400,
+                        f"File gốc của project '{proj.get('title') or proj.get('id')}' không khớp SHA-256 đã kiểm định. Vui lòng kiểm định lại.",
+                    )
+            exam_payload["auditedStarterSha256"] = tok_starter_sha
+            if practical_projects:
+                p0 = practical_projects[0]
+                p0_id = str(p0.get("id") or "p1")
+                exam_payload["auditedProjects"] = {
+                    p0_id: {"starterSha256": tok_starter_sha, "projectHash": _project_audit_hash(app_norm, p0)}
+                }
+
     exam_json_str = json.dumps(exam_payload, ensure_ascii=False)
 
     if existing:
@@ -625,3 +770,749 @@ def validate_authoring_exam(req: ValidateExamReq, user=Depends(_require_author))
                     errors.append(f"Project {p_idx} Câu {t_idx}: check '{ctype}' không thuộc môn PowerPoint.")
 
     return {"valid": len(errors) == 0, "app": app_norm, "errors": errors, "warnings": warnings}
+
+
+# ---------------------------------------------------------------------------
+# 7. Strict Zero-AI Authoring Outline, Catalog, Samples & Starter/Solved Audit
+# ---------------------------------------------------------------------------
+def _ao():
+    import authoring_outline
+    return authoring_outline
+
+
+@router.get("/catalog")
+def get_authoring_catalog():
+    """Live catalog of pair-verified grader checks parsed directly from Core/CheckSpecs.cs."""
+    return _ao().get_check_catalog(include_unverified=False)
+
+
+@router.get("/samples")
+def get_authoring_samples_api():
+    """Downloadable sample Quiz/Practice outlines, blank templates, binary bundles, and schema-derived prompts."""
+    data = _ao().get_authoring_samples()
+    ext_map = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}
+    for app, ext in ext_map.items():
+        if app in (data.get("practice") or {}):
+            data["practice"][app]["bundle"] = {
+                "starterUrl": f"/api/authoring/sample-bundle/{app}/starter",
+                "starterName": f"{app}-starter{ext}",
+                "solvedUrl": f"/api/authoring/sample-bundle/{app}/solved",
+                "solvedName": f"{app}-solved{ext}",
+                "outlineUrl": f"/api/authoring/sample-bundle/{app}/outline",
+                "outlineName": f"{app}-outline.txt",
+                "examUrl": f"/api/authoring/sample-bundle/{app}/exam",
+                "examName": f"{app}-exam.json",
+            }
+    return data
+
+
+_SAMPLE_BUNDLE_ROOT = Path(__file__).resolve().parent / "authoring_samples"
+_SAMPLE_BUNDLE_FILES = {
+    "excel": {
+        "starter": ("starter.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "solved": ("solved.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "outline": ("outline.txt", "text/plain; charset=utf-8"),
+        "exam": ("exam.json", "application/json; charset=utf-8"),
+    },
+    "word": {
+        "starter": ("starter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "solved": ("solved.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "outline": ("outline.txt", "text/plain; charset=utf-8"),
+        "exam": ("exam.json", "application/json; charset=utf-8"),
+    },
+    "powerpoint": {
+        "starter": ("starter.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "solved": ("solved.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "outline": ("outline.txt", "text/plain; charset=utf-8"),
+        "exam": ("exam.json", "application/json; charset=utf-8"),
+    },
+}
+
+
+@router.get("/sample-bundle/{app}/{item}")
+def download_authoring_sample_bundle(app: str, item: str):
+    """Download verified starter/solved/outline/exam sample file for Excel, Word, or PowerPoint."""
+    from fastapi.responses import FileResponse
+    a = (app or "").strip().lower()
+    it = (item or "").strip().lower()
+    app_map = _SAMPLE_BUNDLE_FILES.get(a)
+    if not app_map or it not in app_map:
+        raise HTTPException(404, "Không tìm thấy file mẫu yêu cầu.")
+    fname, media_type = app_map[it]
+    fpath = _SAMPLE_BUNDLE_ROOT / a / fname
+    if not fpath.exists():
+        raise HTTPException(404, "File mẫu chưa sẵn sàng trên máy chủ.")
+    return FileResponse(path=str(fpath), media_type=media_type, filename=f"{a}-{fname}")
+
+
+@router.get("/prompt")
+def get_authoring_prompt(
+    kind: str = Query("quiz"),
+    app: str = Query("excel"),
+):
+    """Schema-driven prompt text for external chatbots (zero drift with CheckSpecs.cs)."""
+    k = (kind or "quiz").strip().lower()
+    a = (app or "excel").strip().lower()
+    if k not in ("quiz", "practice"):
+        raise HTTPException(400, "kind phải là 'quiz' hoặc 'practice'.")
+    if a not in ("excel", "word", "powerpoint"):
+        raise HTTPException(400, "app phải là 'excel', 'word' hoặc 'powerpoint'.")
+    return {"kind": k, "app": a, "prompt": _ao().build_external_prompt(k, a)}
+
+
+class ParseOutlineReq(BaseModel):
+    kind: str = "quiz"  # quiz | practice
+    text: str = ""
+    knownSheets: list[str] | None = None
+    knownFiles: list[str] | None = None
+
+
+@router.post("/parse-outline")
+def parse_authoring_outline(req: ParseOutlineReq, user=Depends(_require_author)):
+    """Strictly parse a bilingual VI/EN text outline into canonical schema + structured errors."""
+    ao = _ao()
+    k = (req.kind or "quiz").strip().lower()
+    if k == "quiz":
+        res = ao.parse_quiz_outline(req.text or "")
+    elif k == "practice":
+        res = ao.parse_practice_outline(
+            req.text or "",
+            known_sheets=req.knownSheets,
+            known_files=req.knownFiles,
+        )
+    else:
+        raise HTTPException(400, "kind phải là 'quiz' hoặc 'practice'.")
+    all_errs = list(res.get("errors") or [])
+    err_items = [e for e in all_errs if e.get("severity") != "warning"]
+    warn_items = [e for e in all_errs if e.get("severity") == "warning"]
+    return {
+        "ok": bool(res.get("valid")),
+        "valid": bool(res.get("valid")),
+        "kind": k,
+        "document": res.get("data"),
+        "data": res.get("data"),
+        "errors": err_items,
+        "warnings": warn_items,
+        "machineUnderstanding": res.get("understanding"),
+        "understanding": res.get("understanding"),
+    }
+
+
+class ValidateStrictReq(BaseModel):
+    kind: str = "practice"  # quiz | practice
+    app: str = "excel"
+    title: str = ""
+    document: dict[str, Any] = {}
+    knownSheets: list[str] | None = None
+    knownFiles: list[str] | None = None
+
+
+@router.post("/validate-strict")
+def validate_authoring_strict(req: ValidateStrictReq, user=Depends(_require_author)):
+    """Strict structured validation + 'Máy hiểu như sau' preview."""
+    ao = _ao()
+    k = (req.kind or "practice").strip().lower()
+    doc = dict(req.document or {})
+    if req.title and not doc.get("title"):
+        doc["title"] = req.title.strip()
+    if k == "practice":
+        if req.app and not doc.get("app"):
+            doc["app"] = req.app.strip().lower()
+        errs = ao.validate_practice_exam_strict(
+            doc,
+            known_sheets=req.knownSheets,
+            known_files=req.knownFiles,
+        )
+        error_items = [e for e in errs if e.get("severity") != "warning"]
+        warn_items = [e for e in errs if e.get("severity") == "warning"]
+        return {
+            "ok": len(error_items) == 0,
+            "kind": "practice",
+            "errors": error_items,
+            "warnings": warn_items,
+            "machineUnderstanding": ao.build_machine_understanding("practice", doc),
+        }
+    if k == "quiz":
+        errs = []
+        questions = doc.get("questions") or []
+        if not str(doc.get("title") or "").strip():
+            errs.append(ao.make_error(
+                "E_QUIZ_TITLE_MISSING", 0, "title",
+                "Thiếu tiêu đề đề quiz.",
+                "Quiz title is required.",
+                "Nhập tiêu đề đề trước khi xuất bản.",
+                "Provide a quiz title before publishing.",
+            ))
+        if not questions:
+            errs.append(ao.make_error(
+                "E_QUIZ_EMPTY", 0, "questions",
+                "Đề quiz chưa có câu hỏi nào.",
+                "Quiz has no questions.",
+                "Thêm ít nhất một câu hỏi.",
+                "Add at least one question.",
+            ))
+        for i, q in enumerate(questions, 1):
+            qt = str(q.get("qType") or "").strip()
+            if qt not in ("mcq_single", "mcq_multi", "true_false", "short_text", "order"):
+                errs.append(ao.make_error(
+                    "E_QUIZ_UNKNOWN_TYPE", i, f"questions[{i-1}].qType",
+                    f"Câu {i}: loại câu '{qt}' không hợp lệ.",
+                    f"Question {i}: invalid type '{qt}'.",
+                    "Chọn 1 trong: mcq_single, mcq_multi, true_false, short_text, order.",
+                    "Choose one of: mcq_single, mcq_multi, true_false, short_text, order.",
+                ))
+            p = q.get("payload") or {}
+            if not str(p.get("prompt") or q.get("title") or "").strip():
+                errs.append(ao.make_error(
+                    "E_QUIZ_PROMPT_MISSING", i, f"questions[{i-1}].prompt",
+                    f"Câu {i}: thiếu nội dung câu hỏi.",
+                    f"Question {i}: missing prompt.",
+                    "Nhập nội dung câu hỏi.",
+                    "Enter the question prompt.",
+                ))
+            if qt in ("mcq_single", "mcq_multi", "true_false"):
+                opts = p.get("options") or []
+                corr = p.get("correctIndices") or []
+                if len(opts) < 2:
+                    errs.append(ao.make_error(
+                        "E_QUIZ_OPTS_MISSING", i, f"questions[{i-1}].options",
+                        f"Câu {i}: cần ít nhất 2 lựa chọn.",
+                        f"Question {i}: at least 2 options are required.",
+                        "Bổ sung các lựa chọn trả lời.",
+                        "Add at least 2 answer options.",
+                    ))
+                if not corr or any((not isinstance(c, int) or c < 0 or c >= len(opts)) for c in corr):
+                    errs.append(ao.make_error(
+                        "E_QUIZ_ANSWER_INVALID", i, f"questions[{i-1}].correctIndices",
+                        f"Câu {i}: thiếu hoặc sai chỉ số đáp án đúng.",
+                        f"Question {i}: missing or out-of-range correctIndices.",
+                        "Chọn đáp án đúng hợp lệ trong danh sách lựa chọn.",
+                        "Select valid correct option index(es).",
+                    ))
+                if qt in ("mcq_single", "true_false") and len(corr) != 1:
+                    errs.append(ao.make_error(
+                        "E_QUIZ_SINGLE_COUNT", i, f"questions[{i-1}].correctIndices",
+                        f"Câu {i}: loại {qt} chỉ được có đúng 1 đáp án đúng.",
+                        f"Question {i}: {qt} must have exactly 1 correct answer.",
+                        "Chọn đúng 1 đáp án hoặc đổi sang mcq_multi.",
+                        "Select exactly 1 answer or switch to mcq_multi.",
+                    ))
+            elif qt == "short_text":
+                acc = p.get("acceptedAnswers") or []
+                if not acc:
+                    errs.append(ao.make_error(
+                        "E_QUIZ_SHORT_EMPTY", i, f"questions[{i-1}].acceptedAnswers",
+                        f"Câu {i}: thiếu danh sách đáp án chấp nhận.",
+                        f"Question {i}: acceptedAnswers is empty.",
+                        "Nhập ít nhất 1 đáp án chấp nhận.",
+                        "Provide at least 1 accepted answer.",
+                    ))
+            elif qt == "order":
+                items = p.get("items") or []
+                order = p.get("correctOrder") or []
+                if len(items) < 2 or len(order) != len(items):
+                    errs.append(ao.make_error(
+                        "E_QUIZ_ORDER_INVALID", i, f"questions[{i-1}].correctOrder",
+                        f"Câu {i}: thứ tự đúng phải có đủ {len(items)} mục (tối thiểu 2).",
+                        f"Question {i}: correctOrder must match items length (min 2).",
+                        "Đảm bảo các mục và thứ tự đúng khớp nhau.",
+                        "Ensure items and correctOrder match.",
+                    ))
+        error_items = [e for e in errs if e.get("severity") != "warning"]
+        warn_items = [e for e in errs if e.get("severity") == "warning"]
+        return {
+            "ok": len(error_items) == 0,
+            "kind": "quiz",
+            "errors": error_items,
+            "warnings": warn_items,
+            "machineUnderstanding": ao.build_machine_understanding("quiz", doc),
+        }
+    raise HTTPException(400, "kind phải là 'quiz' hoặc 'practice'.")
+
+
+def _extract_xlsx_sheets(raw_bytes: bytes) -> list[str]:
+    import io
+    sheets: list[str] = []
+    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as z:
+        if "xl/workbook.xml" in z.namelist():
+            wb = ET.fromstring(z.read("xl/workbook.xml"))
+            for el in wb.iter():
+                if el.tag.endswith("}sheet"):
+                    nm = el.attrib.get("name", "")
+                    if nm:
+                        sheets.append(nm)
+    return sheets
+
+
+_MAX_AUDIT_UPLOAD_BYTES = int(
+    __import__("os").environ.get("MAX_AUDIT_UPLOAD_BYTES", str(25 * 1024 * 1024))
+)
+_AUDIT_RATE_LIMIT = int(__import__("os").environ.get("AUDIT_RATE_LIMIT_PER_MIN", "15"))
+_AUDIT_RATE_BUCKETS: dict[str, list[float]] = {}
+
+
+def _check_audit_rate_limit(uid: str) -> None:
+    import time
+    now = time.monotonic()
+    arr = [t for t in _AUDIT_RATE_BUCKETS.get(uid, []) if now - t < 60.0]
+    if len(arr) >= _AUDIT_RATE_LIMIT:
+        raise HTTPException(429, f"Bạn đã gọi kiểm định quá {_AUDIT_RATE_LIMIT} lần/phút. Vui lòng đợi giây lát.")
+    arr.append(now)
+    _AUDIT_RATE_BUCKETS[uid] = arr
+
+
+@router.post("/audit-pair")
+async def audit_starter_and_solved_pair(
+    exam_json: str = Form(...),
+    starter_file: UploadFile = File(...),
+    solved_file: UploadFile = File(...),
+    project_id: str = Form(""),
+    user=Depends(_require_author),
+):
+    """Verify practical exam invariant: starter file must score 0 pts, solved file must score full pts."""
+    import grader_bridge
+    _check_audit_rate_limit(_uid(user))
+    try:
+        exam_obj = json.loads(exam_json)
+    except Exception as ex:
+        raise HTTPException(400, f"exam_json không hợp lệ: {ex}")
+
+    s_bytes = await starter_file.read(_MAX_AUDIT_UPLOAD_BYTES + 1)
+    if len(s_bytes) > _MAX_AUDIT_UPLOAD_BYTES:
+        raise HTTPException(413, f"File dữ liệu gốc vượt quá giới hạn {_MAX_AUDIT_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    a_bytes = await solved_file.read(_MAX_AUDIT_UPLOAD_BYTES + 1)
+    if len(a_bytes) > _MAX_AUDIT_UPLOAD_BYTES:
+        raise HTTPException(413, f"File đáp án vượt quá giới hạn {_MAX_AUDIT_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    app_norm = str(exam_obj.get("app") or "excel").strip().lower()
+    ext = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}.get(app_norm, ".xlsx")
+
+    practical_projects = [p for p in (exam_obj.get("projects") or []) if p.get("tasks")]
+    pid_filter = (project_id or "").strip()
+    if pid_filter:
+        target_projects = [p for p in practical_projects if str(p.get("id") or "") == pid_filter]
+        if not target_projects:
+            raise HTTPException(404, f"Không tìm thấy project '{pid_filter}' có câu hỏi trong đề.")
+    elif len(practical_projects) > 1:
+        raise HTTPException(
+            400,
+            "Đề có nhiều project: vui lòng truyền project_id để kiểm định riêng từng project bằng cặp file của chính nó.",
+        )
+    else:
+        target_projects = practical_projects
+
+    audited_project_id = str(target_projects[0].get("id") or "p1") if target_projects else ""
+    project_hash = _project_audit_hash(app_norm, target_projects[0]) if target_projects else ""
+
+    # Optional sheet existence validation for Excel starter workbook (scoped to target_projects ONLY)
+    ao = _ao()
+    ref_errors: list[dict[str, Any]] = []
+    if app_norm == "excel":
+        try:
+            sheets = _extract_xlsx_sheets(s_bytes)
+            scoped_exam = {**exam_obj, "projects": target_projects}
+            ref_errors = [
+                e for e in ao.validate_practice_exam_strict(scoped_exam, known_sheets=sheets)
+                if e.get("severity") != "warning"
+            ]
+        except zipfile.BadZipFile:
+            raise HTTPException(400, "File dữ liệu gốc không phải định dạng Office OOXML hợp lệ.")
+
+    starter_earned = 0.0
+    starter_max = 0.0
+    solved_earned = 0.0
+    solved_max = 0.0
+    task_reports: list[dict[str, Any]] = []
+    grader_unavailable = False
+
+    with tempfile.TemporaryDirectory() as td:
+        sp = Path(td) / f"starter{ext}"
+        ap = Path(td) / f"solved{ext}"
+        sp.write_bytes(s_bytes)
+        ap.write_bytes(a_bytes)
+
+        for proj in target_projects:
+            for task in proj.get("tasks") or []:
+                tid = str(task.get("id") or "task")
+                checks = task.get("checks") or []
+                t_max = sum(float(c.get("points") or 1) for c in checks)
+                try:
+                    sr = grader_bridge.grade_task_workbook(sp, task)
+                    ar = grader_bridge.grade_task_workbook(ap, task)
+                    s_pts = float(sr.get("earned", sr.get("earnedPoints", 0)))
+                    a_pts = float(ar.get("earned", ar.get("earnedPoints", 0)))
+                    s_mx = float(sr.get("max", sr.get("maxPoints", t_max))) or t_max
+                    a_mx = float(ar.get("max", ar.get("maxPoints", t_max))) or t_max
+                except Exception as ex:
+                    grader_unavailable = True
+                    s_pts, a_pts, s_mx, a_mx = -1.0, -1.0, t_max, t_max
+                    task_reports.append({
+                        "taskId": tid,
+                        "error": str(ex),
+                        "starterPoints": None,
+                        "solvedPoints": None,
+                        "maxPoints": t_max,
+                        "ok": False,
+                    })
+                    continue
+
+                starter_earned += s_pts
+                starter_max += s_mx
+                solved_earned += a_pts
+                solved_max += a_mx
+                task_reports.append({
+                    "taskId": tid,
+                    "starterPoints": s_pts,
+                    "solvedPoints": a_pts,
+                    "maxPoints": a_mx,
+                    "ok": (s_pts == 0 and a_pts >= a_mx and a_mx > 0),
+                })
+
+    passed = (
+        not grader_unavailable
+        and not ref_errors
+        and starter_max > 0
+        and starter_earned == 0
+        and solved_earned >= solved_max
+    )
+    exam_hash = _exam_audit_hash(exam_obj)
+    starter_sha256 = hashlib.sha256(s_bytes).hexdigest()
+    solved_sha256 = hashlib.sha256(a_bytes).hexdigest()
+    audit_token = ""
+    if passed:
+        from auth import issue_token
+        audit_token = issue_token(
+            {
+                "typ": "exam_audit",
+                "examHash": exam_hash,
+                "projectId": audited_project_id,
+                "projectHash": project_hash,
+                "starterSha256": starter_sha256,
+                "solvedSha256": solved_sha256,
+                "uid": _uid(user),
+                "ok": True,
+            },
+            ttl_seconds=6 * 3600,
+        )
+    return {
+        "ok": passed,
+        "projectId": audited_project_id,
+        "projectHash": project_hash,
+        "examHash": exam_hash,
+        "starterSha256": starter_sha256,
+        "solvedSha256": solved_sha256,
+        "auditToken": audit_token,
+        "graderUnavailable": grader_unavailable,
+        "starterScore": starter_earned,
+        "starterMax": starter_max,
+        "solvedScore": solved_earned,
+        "solvedMax": solved_max,
+        "referenceErrors": ref_errors,
+        "tasks": task_reports,
+        "messageVi": (
+            "Đạt kiểm định: file gốc 0 điểm, file đáp án đủ điểm."
+            if passed
+            else (
+                "Chưa thể chạy bộ chấm CLI trên máy chủ để kiểm định file gốc/đáp án."
+                if grader_unavailable
+                else "Chặn xuất bản: file gốc phải 0 điểm và file đáp án phải đủ điểm (và không có lỗi tham chiếu)."
+            )
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 8. Step 4: Versioned Starter Assets & Publish-to-Exam-Set (Student Delivery)
+# ---------------------------------------------------------------------------
+_MEDIA_BY_EXT = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+
+def _storage():
+    import os
+    from storage import get_storage
+    return get_storage(Path(os.environ.get("LMS_DATA", "data")))
+
+
+@router.post("/exams/{exam_id}/upload-starter")
+async def upload_authoring_starter_asset(
+    exam_id: str,
+    project_id: str = Form(...),
+    file: UploadFile = File(...),
+    user=Depends(_require_author),
+):
+    """Store starter file privately in storage backend, strictly enforcing audited SHA-256."""
+    db = _db()
+    uid = _uid(user)
+    ex = db.fetchone("SELECT * FROM authoring_exams WHERE id=?", (exam_id,))
+    if not ex:
+        raise HTTPException(404, "Không tìm thấy đề.")
+    if ex["owner_id"] != uid and user.get("role") != "admin":
+        raise HTTPException(403, "Bạn không có quyền tải file gốc cho đề này.")
+
+    payload = json.loads(ex["exam_json"] or "{}")
+    pid = project_id.strip()
+    audited_projects = payload.get("auditedProjects") or {}
+    expected_sha = str((audited_projects.get(pid) or {}).get("starterSha256") or "").strip().lower()
+    if not expected_sha:
+        raise HTTPException(
+            400,
+            f"Project '{pid}' chưa có mã băm SHA-256 đã kiểm định. Hãy kiểm định và xuất bản đề trước.",
+        )
+
+    raw = await file.read(_MAX_AUDIT_UPLOAD_BYTES + 1)
+    if len(raw) > _MAX_AUDIT_UPLOAD_BYTES:
+        raise HTTPException(413, f"File gốc vượt quá {_MAX_AUDIT_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    actual_sha = hashlib.sha256(raw).hexdigest().lower()
+    if actual_sha != expected_sha:
+        raise HTTPException(
+            400,
+            "SHA-256 file gốc tải lên KHÔNG khớp với file đã kiểm định. Từ chối lưu.",
+        )
+
+    app_norm = str(ex["app"] or "excel").lower()
+    ext = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}.get(app_norm, ".xlsx")
+    ver = int(ex["version"])
+    storage_key = f"authoring_starters/{exam_id}/v{ver}/{pid}{ext}"
+    media_type = _MEDIA_BY_EXT.get(ext, "application/octet-stream")
+    _storage().put_bytes(storage_key, raw, media_type)
+
+    now = _now_iso()
+    db.execute(
+        """INSERT INTO authoring_starter_assets
+           (id, exam_id, version, project_id, storage_key, filename, media_type, sha256, size_bytes, uploaded_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (exam_id, version, project_id) DO UPDATE SET
+               storage_key=excluded.storage_key,
+               filename=excluded.filename,
+               media_type=excluded.media_type,
+               sha256=excluded.sha256,
+               size_bytes=excluded.size_bytes,
+               uploaded_by=excluded.uploaded_by,
+               created_at=excluded.created_at""",
+        (uuid.uuid4().hex[:12], exam_id, ver, pid, storage_key, f"{pid}{ext}", media_type, actual_sha, len(raw), uid, now),
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "examId": exam_id,
+        "version": ver,
+        "projectId": pid,
+        "sha256": actual_sha,
+        "sizeBytes": len(raw),
+    }
+
+
+class PublishToExamSetReq(BaseModel):
+    class_id: str = ""
+    mode: str = "assignment"
+    max_attempts: int = 1
+    scoring_policy: str = "highest"
+
+
+@router.post("/exams/{exam_id}/publish-to-exam-set")
+def publish_authoring_exam_to_exam_set(
+    exam_id: str,
+    req: PublishToExamSetReq,
+    user=Depends(_require_staff),
+):
+    """Bridge an audited public authoring exam into the existing exam_sets delivery flow (immutable version)."""
+    db = _db()
+    uid = _uid(user)
+    ex = db.fetchone("SELECT * FROM authoring_exams WHERE id=?", (exam_id,))
+    if not ex:
+        raise HTTPException(404, "Không tìm thấy đề.")
+    if ex["owner_id"] != uid and user.get("role") != "admin":
+        raise HTTPException(403, "Bạn không có quyền giao đề này.")
+    if not ex["is_public"]:
+        raise HTTPException(400, "Chỉ đề đã kiểm định & xuất bản công khai (is_public=1) mới giao được cho lớp.")
+
+    ver = int(ex["version"])
+    payload = json.loads(ex["exam_json"] or "{}")
+    practical_projects = [p for p in (payload.get("projects") or []) if p.get("tasks")]
+    if not practical_projects:
+        raise HTTPException(400, "Đề chưa có project/câu hỏi thực hành nào.")
+
+    assets = db.fetchall(
+        "SELECT project_id, sha256, filename FROM authoring_starter_assets WHERE exam_id=? AND version=?",
+        (exam_id, ver),
+    )
+    asset_map = {r["project_id"]: r for r in assets}
+    for proj in practical_projects:
+        pid = str(proj.get("id") or "")
+        if pid not in asset_map:
+            raise HTTPException(
+                400,
+                f"Project '{proj.get('title') or pid}' chưa tải file gốc đã kiểm định lên hệ thống lưu trữ.",
+            )
+
+    now = _now_iso()
+    es_id = f"es_auth_{uuid.uuid4().hex[:10]}"
+    source_tag = f"{exam_id}@v{ver}"
+    settings = {
+        "contentKind": "practice",
+        "app": ex["app"],
+        "sourceAuthoringExamId": exam_id,
+        "sourceAuthoringVersion": ver,
+        "assignedClassId": req.class_id.strip(),
+        "projects": [
+            {
+                "id": str(p.get("id") or ""),
+                "title": str(p.get("title") or p.get("id") or ""),
+                "starterUrl": f"/api/authoring/exams/{exam_id}/projects/{p.get('id')}/starter?version={ver}",
+                "starterSha256": asset_map[str(p.get("id") or "")]["sha256"],
+            }
+            for p in practical_projects
+        ],
+    }
+
+    db.execute(
+        """INSERT INTO exam_sets
+           (id, owner_id, title, description, mode, duration_minutes, max_attempts, scoring_policy, source_exam_id, exam_json_key, settings_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)""",
+        (
+            es_id,
+            uid,
+            f"{ex['title']} (v{ver})",
+            f"Xuất từ Authoring Studio ({source_tag})",
+            req.mode if req.mode in ("assignment", "practice", "exam", "live") else "assignment",
+            int(ex["duration_minutes"]),
+            max(0, int(req.max_attempts)),
+            req.scoring_policy if req.scoring_policy in ("highest", "latest", "average") else "highest",
+            source_tag,
+            json.dumps(settings, ensure_ascii=False),
+            now,
+        ),
+    )
+
+    order_idx = 0
+    for proj in practical_projects:
+        pid = str(proj.get("id") or "")
+        for t in (proj.get("tasks") or []):
+            qid = f"q_auth_{uuid.uuid4().hex[:10]}"
+            pts = int(sum(float(c.get("points") or 1) for c in (t.get("checks") or []))) or 1
+            # Student-facing payload ONLY: NEVER include checks/graderSpec/solved file!
+            student_payload = {
+                "prompt": str(t.get("text") or ""),
+                "hints": list(t.get("hints") or []),
+                "projectId": pid,
+                "projectTitle": str(proj.get("title") or pid),
+                "starterUrl": f"/api/authoring/exams/{exam_id}/projects/{pid}/starter?version={ver}",
+                "starterSha256": asset_map[pid]["sha256"],
+            }
+            db.execute(
+                """INSERT INTO questions
+                   (id, owner_id, title, q_type, topic_tag, difficulty, points, payload_json, grader_spec_json, template_key, created_at, updated_at)
+                   VALUES (?, ?, ?, 'excel_task', ?, 'medium', ?, ?, ?, ?, ?, ?)""",
+                (
+                    qid,
+                    uid,
+                    str(t.get("text") or f"{pid}")[:180],
+                    str(ex["app"]).upper(),
+                    pts,
+                    json.dumps(student_payload, ensure_ascii=False),
+                    json.dumps(t, ensure_ascii=False),  # server-only grading spec
+                    f"authoring_starters/{exam_id}/v{ver}/{pid}",
+                    now,
+                    now,
+                ),
+            )
+            db.execute(
+                "INSERT INTO exam_set_items (id, exam_set_id, question_id, order_index, points_override) VALUES (?, ?, ?, ?, ?)",
+                (f"esi_{uuid.uuid4().hex[:10]}", es_id, qid, order_idx, pts),
+            )
+            order_idx += 1
+
+    if req.class_id.strip():
+        db.execute(
+            """INSERT OR REPLACE INTO assignment_configs
+               (assignment_id, owner_id, class_id, scoring_policy, exam_mode, duration_minutes, settings_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                es_id,
+                uid,
+                req.class_id.strip(),
+                req.scoring_policy if req.scoring_policy in ("highest", "latest", "average") else "highest",
+                req.mode if req.mode in ("assignment", "practice", "exam", "live") else "assignment",
+                int(ex["duration_minutes"]),
+                json.dumps({"examSetId": es_id, "sourceExamId": source_tag}, ensure_ascii=False),
+            ),
+        )
+
+    db.commit()
+    return {
+        "ok": True,
+        "examSetId": es_id,
+        "examId": exam_id,
+        "version": ver,
+        "classId": req.class_id.strip(),
+        "questionCount": order_idx,
+        "projects": settings["projects"],
+    }
+
+
+@router.get("/exams/{exam_id}/projects/{project_id}/starter")
+def download_authoring_starter_asset(
+    exam_id: str,
+    project_id: str,
+    version: int = Query(0),
+    user=Depends(require_user),
+):
+    """Download private starter file. Enforces strict authorization & returns X-Starter-Sha256."""
+    from fastapi.responses import Response
+    db = _db()
+    uid = _uid(user)
+    role = str(user.get("role") or "")
+    ex = db.fetchone("SELECT id, owner_id, version, is_public FROM authoring_exams WHERE id=?", (exam_id,))
+    if not ex:
+        raise HTTPException(404, "Không tìm thấy đề.")
+
+    target_ver = version if version > 0 else int(ex["version"])
+
+    # Authorization: owner/admin/teacher OR student enrolled in a class assigned this exam_id@v{target_ver}
+    allowed = (role in ("admin", "teacher")) or (ex["owner_id"] == uid)
+    if not allowed:
+        student_code = str(user.get("studentCode") or user.get("student_code") or "").strip()
+        if student_code:
+            ac_rows = db.fetchall(
+                "SELECT class_id, settings_json FROM assignment_configs WHERE class_id != ''"
+            )
+            tag = f"{exam_id}@v{target_ver}"
+            for r in ac_rows:
+                try:
+                    st = json.loads(r.get("settings_json") or "{}")
+                except Exception:
+                    st = {}
+                if st.get("sourceExamId") == tag:
+                    enr = db.fetchone(
+                        "SELECT id FROM class_students WHERE class_id=? AND LOWER(student_code)=LOWER(?)",
+                        (r["class_id"], student_code),
+                    )
+                    if enr:
+                        allowed = True
+                        break
+    if not allowed:
+        raise HTTPException(403, "Bạn không thuộc lớp được giao đề này.")
+
+    asset = db.fetchone(
+        "SELECT * FROM authoring_starter_assets WHERE exam_id=? AND version=? AND project_id=?",
+        (exam_id, target_ver, project_id.strip()),
+    )
+    if not asset:
+        raise HTTPException(404, "Không tìm thấy file gốc cho project này.")
+
+    raw = _storage().get_bytes(asset["storage_key"])
+    actual_sha = hashlib.sha256(raw).hexdigest().lower()
+    if actual_sha != str(asset["sha256"]).lower():
+        raise HTTPException(500, "Lỗi toàn vẹn file gốc trên hệ thống lưu trữ (SHA-256 không khớp).")
+
+    return Response(
+        content=raw,
+        media_type=asset["media_type"],
+        headers={
+            "Content-Disposition": f'attachment; filename="{asset["filename"]}"',
+            "X-Starter-Sha256": actual_sha,
+        },
+    )

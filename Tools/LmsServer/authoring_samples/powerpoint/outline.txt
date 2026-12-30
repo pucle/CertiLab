@@ -1,0 +1,15 @@
+Tiêu đề: Đề mẫu PowerPoint — Ẩn slide
+Môn: powerpoint
+Thời lượng: 20
+Mốc đạt: 700
+
+Project: Trình chiếu PowerPoint mẫu
+File gốc: starter.pptx
+File đáp án: solved.pptx
+
+Câu: Ẩn slide số 1 (Hide Slide).
+Loại kiểm tra: pptSlideHidden
+Đối tượng: 1
+Giá trị: true
+Điểm: 10
+Gợi ý: Chuột phải slide 1 -> Hide Slide
