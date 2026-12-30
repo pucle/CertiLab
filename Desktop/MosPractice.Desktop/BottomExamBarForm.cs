@@ -92,6 +92,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     internal Action? BeforeFinalEvalFaultForTest { get; set; }
     internal bool IsSubmitEnabledForTest => _btnSubmitProject.Enabled;
     private int _finalSubmitInFlight;
+    private bool _examSubmitted;
+    internal bool IsExamSubmittedForTest => _examSubmitted;
     private CancellationTokenSource? _submitCts;
     private bool _closingOrDisposed;
     internal Exam? CurrentExamForTest => _exam;
@@ -311,30 +313,44 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     {
         switch (act)
         {
+            case "toggleLang":
+                DesktopStrings.IsEnglish = !DesktopStrings.IsEnglish;
+                BuildTabs();
+                RefreshContent();
+                PushDockStateToWebView();
+                break;
             case "home":
-                SaveSessionProgress(includeWorkBackup: true);
-                TryAutoSnapshot("home");
+                if (!_examSubmitted)
+                {
+                    SaveSessionProgress(includeWorkBackup: true);
+                    TryAutoSnapshot("home");
+                }
                 ReturnToHomeRequested = true;
                 Close();
                 break;
             case "summary":
+                if (_examSubmitted) break;
                 OpenExamSummaryDialog();
                 PushDockStateToWebView();
                 break;
             case "reset":
+                if (_examSubmitted) break;
                 ResetCurrentProject();
                 PushDockStateToWebView();
                 break;
             case "nextProject":
+                if (_examSubmitted) break;
                 AdvanceToNextProjectInteractive();
                 PushDockStateToWebView();
                 break;
             case "finishExam":
             case "submit":
+                if (_examSubmitted) break;
                 FinishWholeExamInteractive();
                 PushDockStateToWebView();
                 break;
             case "pickTab":
+                if (_examSubmitted) break;
                 if (r.TryGetProperty("index", out var idxEl))
                 {
                     _activeTab = idxEl.GetInt32();
@@ -347,22 +363,27 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 }
                 break;
             case "prev":
+                if (_examSubmitted) break;
                 MoveTask(-1);
                 PushDockStateToWebView();
                 break;
             case "next":
+                if (_examSubmitted) break;
                 MoveTask(1);
                 PushDockStateToWebView();
                 break;
             case "flag":
+                if (_examSubmitted) break;
                 ToggleFlag();
                 PushDockStateToWebView();
                 break;
             case "done":
+                if (_examSubmitted) break;
                 ToggleDone();
                 PushDockStateToWebView();
                 break;
             case "skip":
+                if (_examSubmitted) break;
                 if (_exam != null && _activeTab > 0)
                 {
                     var key = ExamProgressTracker.MakeTaskKey(_exam, _projIdx, _activeTab - 1);
@@ -2389,7 +2410,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     private async Task ShowFinalReport1000CoreAsync()
     {
-        if (_exam == null) return;
+        if (_exam == null || _examSubmitted) return;
         if (Interlocked.CompareExchange(ref _finalSubmitInFlight, 1, 0) != 0)
             return;
 
@@ -2404,6 +2425,18 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             var eval = ExamGradingWorkflow.EvaluateAllProjects(
                 _exam, _appKind, _mode, _activeAttemptId, _elapsedSec,
                 _submittedProjectSnapshots, _projectWorkFiles, _flaggedTasks, _doneTasks);
+
+            // Lock exam IMMEDIATELY after grading succeeds: stop clock/auto-save, clear saved-session, record submitted ID
+            _examSubmitted = true;
+            if (IsHandleCreated && InvokeRequired)
+                Invoke(() => { _clock.Stop(); _dockDebounce.Stop(); });
+            else
+            {
+                _clock.Stop();
+                _dockDebounce.Stop();
+            }
+            ExamSessionController.ClearSavedSession(_sessionPath);
+            RecordSubmittedAttemptMarker(_activeAttemptId, _currentExamPath);
 
             string syncNote = "Đã lưu kết quả trên máy (chế độ cục bộ).";
             string webReportUrl = "";
@@ -2449,6 +2482,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 }
                 catch (Exception ex)
                 {
+                    Program.LogCrash("SyncResultOnSubmit", ex);
                     syncNote = $"⚠ Lỗi đồng bộ ({ex.Message}) — bản khôi phục vẫn được giữ an toàn.";
                 }
             }
@@ -2456,15 +2490,20 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             // Persist local history.jsonl into unified AppBrand.DataDir so CertiLabWebHomeForm always sees it
             var histPath = Path.Combine(AppBrand.DataDir, "history.jsonl");
             ExamGradingWorkflow.AppendLocalHistory(histPath, _appKind, _exam, _mode, eval.Score1000, eval.Passed, _elapsedSec);
-            if (ClearRecoveryIfSafe(_snapshotMgr, CurrentRecoveryKey(), _activeAttemptId, syncResp))
-            {
-                ExamSessionController.ClearSavedSession(_sessionPath);
-            }
+            ClearRecoveryIfSafe(_snapshotMgr, CurrentRecoveryKey(), _activeAttemptId, syncResp);
 
-            // Assignment mode: export submission .zip (snapshot + result.json)
+            // Assignment mode: export submission .zip (snapshot + result.json); errors MUST NOT unlock the submitted exam!
             if (_mode == "assignment")
             {
-                ExamGradingWorkflow.ExportAssignmentZip(_appKind, _exam, eval.Score1000, eval.Passed, _elapsedSec, eval.TaskPayload, _submittedProjectSnapshots);
+                try
+                {
+                    ExamGradingWorkflow.ExportAssignmentZip(_appKind, _exam, eval.Score1000, eval.Passed, _elapsedSec, eval.TaskPayload, _submittedProjectSnapshots);
+                }
+                catch (Exception expEx)
+                {
+                    Program.LogCrash("ExportAssignmentZip", expEx);
+                    syncNote += $" | ⚠ Xuất file nộp lỗi: {expEx.Message}";
+                }
             }
 
             eval.ReportData.SyncNote = syncNote;
@@ -2473,6 +2512,19 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             // Never attempt to show a modal dialog owned by a closing/disposed form (prevents ObjectDisposedException)
             if (_closingOrDisposed || IsDisposed || Disposing)
                 return;
+
+            // Hide dock & restore pill immediately so ONLY the report is on screen
+            void HideDockForReport()
+            {
+                if (_closingOrDisposed || IsDisposed || Disposing) return;
+                try { _restorePill?.Hide(); } catch { }
+                try { _appBar.Unregister(); } catch { }
+                try { Hide(); } catch { }
+            }
+            if (IsHandleCreated && InvokeRequired)
+                Invoke(HideDockForReport);
+            else
+                HideDockForReport();
 
             string? reportAction = null;
             OnReportDialogAttemptedForTest?.Invoke();
@@ -2484,14 +2536,15 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                     try
                     {
                         using var webDlg = new CertiLabWebReportForm(eval.ReportData, _isDark);
-                        if (webDlg.ShowDialog(this) == DialogResult.OK)
+                        if (webDlg.ShowDialog() == DialogResult.OK)
                             reportAction = webDlg.RequestedAction;
                     }
-                    catch
+                    catch (Exception repEx)
                     {
+                        Program.LogCrash("ShowWebReport", repEx);
                         if (_closingOrDisposed || IsDisposed || Disposing) return;
                         using var dlg = new AttemptReportForm(eval.ReportData, _isDark);
-                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                        if (dlg.ShowDialog() == DialogResult.OK)
                             reportAction = dlg.RequestedAction;
                     }
                 }
@@ -2500,14 +2553,35 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                 else
                     ShowReportDialogOnUi();
             }
-            if (reportAction == "retry-all" && !_closingOrDisposed && !IsDisposed)
+
+            if (_closingOrDisposed || IsDisposed || Disposing)
+                return;
+
+            if (reportAction == "retry-all")
             {
-                if (!string.IsNullOrWhiteSpace(_currentExamPath) && File.Exists(_currentExamPath))
-                    LoadExam(_currentExamPath);
+                // Explicitly start a NEW attempt if user clicks "Làm lại"
+                _examSubmitted = false;
+                void ReloadNewAttempt()
+                {
+                    if (_closingOrDisposed || IsDisposed || Disposing) return;
+                    Show();
+                    if (!string.IsNullOrWhiteSpace(_currentExamPath) && File.Exists(_currentExamPath))
+                        LoadExam(_currentExamPath);
+                }
+                if (IsHandleCreated && InvokeRequired) Invoke(ReloadNewAttempt);
+                else ReloadNewAttempt();
+            }
+            else
+            {
+                // Closing report by ANY button (X, Esc, Đóng) MUST return to Home!
+                ReturnToHomeRequested = true;
+                if (IsHandleCreated && InvokeRequired) BeginInvoke(Close);
+                else Close();
             }
         }
         catch (Exception ex)
         {
+            Program.LogCrash("ShowFinalReport1000CoreAsync", ex);
             SetInlineFeedbackSafe($"⚠ Lỗi khi nộp bài: {ex.Message} — hãy thử bấm Nộp bài lại.");
         }
         finally
@@ -2515,14 +2589,43 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             if (ReferenceEquals(_submitCts, localCts))
                 _submitCts = null;
             Interlocked.Exchange(ref _finalSubmitInFlight, 0);
-            SetSubmitButtonEnabledSafe(true);
+            if (!_examSubmitted)
+                SetSubmitButtonEnabledSafe(true);
             PushDockStateToWebView();
         }
     }
 
+    private static string SubmittedMarkersPath => Path.Combine(AppBrand.DataDir, "submitted-sessions.json");
+
+    internal static void RecordSubmittedAttemptMarker(string attemptId, string examPath)
+    {
+        try
+        {
+            var list = LoadSubmittedAttemptMarkers();
+            if (!string.IsNullOrWhiteSpace(attemptId))
+                list.Add($"att:{attemptId.Trim()}");
+            if (!string.IsNullOrWhiteSpace(examPath))
+                list.Add($"path:{Path.GetFullPath(examPath)}|{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ssZ}");
+            Directory.CreateDirectory(AppBrand.DataDir);
+            File.WriteAllText(SubmittedMarkersPath, JsonSerializer.Serialize(list.ToList()));
+        }
+        catch { }
+    }
+
+    internal static HashSet<string> LoadSubmittedAttemptMarkers()
+    {
+        try
+        {
+            if (!File.Exists(SubmittedMarkersPath)) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var arr = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(SubmittedMarkersPath));
+            return new HashSet<string>(arr ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+        }
+        catch { return new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+    }
+
     private void GradeCurrentTask()
     {
-        if (_exam == null || _activeTab == 0) return;
+        if (_examSubmitted || _exam == null || _activeTab == 0) return;
         var proj = _exam.Projects[_projIdx];
         var task = proj.Tasks[_activeTab - 1];
         var tokens = SubjectTheme.GetTokens(_appKind, _isDark);
@@ -2558,6 +2661,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
 
     private void OnClockTick()
     {
+        if (_examSubmitted) return;
         _elapsedSec++;
         if (_mode == "testing")
         {

@@ -539,6 +539,16 @@ public sealed class CertiLabWebHomeForm : Form
             var r = d.RootElement;
             path = r.TryGetProperty("examPath", out var p) ? (p.GetString() ?? "") : "";
             mode = r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "training") : "training";
+            var attId = r.TryGetProperty("attemptId", out var aid) ? (aid.GetString() ?? "") : "";
+            if (!string.IsNullOrWhiteSpace(attId))
+            {
+                var submitted = BottomExamBarForm.LoadSubmittedAttemptMarkers();
+                if (submitted.Contains($"att:{attId.Trim()}"))
+                {
+                    ExamSessionController.ClearSavedSession(SavedSessionPath);
+                    return false;
+                }
+            }
             app = path.Contains("mo110", StringComparison.OrdinalIgnoreCase) ? "word"
                 : path.Contains("mo310", StringComparison.OrdinalIgnoreCase) ? "powerpoint" : "excel";
             return !string.IsNullOrWhiteSpace(path) && File.Exists(path);
