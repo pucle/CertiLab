@@ -486,7 +486,8 @@ begin
   begin
     CleanupLegacyRegistrations;
     RegisterExcelAddIn;
-    WriteInitialLanguagePref;
+    if UpdateExpectedVer = '' then
+      WriteInitialLanguagePref;
     EnsureRuntimePrerequisites;
     if (UpdateExpectedVer <> '') then
     begin

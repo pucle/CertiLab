@@ -1469,6 +1469,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             var file = await UpdateService.DownloadAndVerifyAsync(url, expectedSha, info.LatestVersion, prog);
             _btnUpdate.Text = $"⬆ Cài v{info.LatestVersion}";
             UpdateService.LaunchUpdaterHelper(file, info.LatestVersion);
+            BeginInvoke(Close);
         }
         catch (Exception ex)
         {

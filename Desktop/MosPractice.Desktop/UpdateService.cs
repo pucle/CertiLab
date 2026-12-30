@@ -250,8 +250,13 @@ public static class UpdateService
         using var resp = await dl.GetAsync(cacheBustedUrl, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
         var total = resp.Content.Headers.ContentLength ?? 0;
-        var ext = url.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? ".exe" : ".zip";
-        var dest = Path.Combine(Path.GetTempPath(), $"MosPractice-Update-v{targetVersion}-{DateTime.Now:yyyyMMddHHmmss}{ext}");
+        var urlPath = Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ? parsedUri.AbsolutePath : url.Split('?', '#')[0];
+        var urlFileName = Path.GetFileName(urlPath);
+        var ext = urlPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? ".exe" : ".zip";
+        var prefix = urlFileName.StartsWith("CertiLab-Setup", StringComparison.OrdinalIgnoreCase)
+            ? "CertiLab-Setup"
+            : "MosPractice-Update";
+        var dest = Path.Combine(Path.GetTempPath(), $"{prefix}-v{targetVersion}-{DateTime.Now:yyyyMMddHHmmss}{ext}");
 
         try
         {
@@ -305,7 +310,7 @@ public static class UpdateService
         {
             args = isInno
                 ? $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=\"{Path.Combine(LogsDir, "inno-update.log")}\" --update-from {Environment.ProcessId} {expectedVersion}"
-                : $"--update-from {Environment.ProcessId} {expectedVersion}";
+                : $"--quiet --update-from {Environment.ProcessId} {expectedVersion}";
         }
         LogUpdate($"Launching updater helper: {installerPath} {args}");
         Process.Start(new ProcessStartInfo { FileName = installerPath, Arguments = args, UseShellExecute = true });
