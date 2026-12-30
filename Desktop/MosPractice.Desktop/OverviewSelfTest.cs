@@ -652,7 +652,7 @@ internal static class OverviewSelfTest
                     // Bugs 3-5: Check visibility & non-clipping of Font (A-/A+), Collapse (▾), and Close (✕) at narrow 920px width (1366@150% DPI!)
                     var btnCheckJson = await liveBar.ExecWebDockScriptForTestAsync("""
                         (() => {
-                            const ids = ['btnFontDec', 'btnFontInc', 'btnSummary', 'btnResetTop', 'btnSubmit', 'btnMore', 'btnCollapse', 'btnCloseDock'];
+                            const ids = ['btnFontDec', 'btnFontInc', 'btnSummary', 'btnResetTop', 'btnSubmit', 'btnMore', 'btnLang', 'btnCollapse', 'btnCloseDock'];
                             const w = window.innerWidth;
                             const res = {};
                             let ok = true;

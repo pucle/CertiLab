@@ -234,6 +234,7 @@
         <div class="menu-wrap">
           <button class="icon-btn" id="btnMore" title="Tùy chọn khác" onclick="onMoreClick(event)">⋯</button>
         </div>
+        <button class="icon-btn" id="btnLang" title="Đổi ngôn ngữ Tiếng Việt / English" onclick="send('toggleLang')">VI</button>
         <button class="icon-btn win-ctl" id="btnCollapse" title="Thu gọn / mở rộng khung đề (Alt+M)" onclick="send('toggleCollapse')">▾</button>
         <button class="icon-btn win-ctl close-ctl" id="btnCloseDock" title="Đóng khung đề (tự lưu tiến độ, có nút nổi mở lại ngay)" onclick="send('closeDock')">✕</button>
       </div>
@@ -351,6 +352,11 @@
       document.getElementById('projLbl').textContent = s.projectLabel || '';
       document.getElementById('modeLbl').textContent = s.modeLabel || s.mode || '';
       document.getElementById('clockLbl').textContent = s.clockText || '00:00:00';
+      const langBtn = document.getElementById('btnLang');
+      if (langBtn) {
+        langBtn.textContent = isEn ? 'EN' : 'VI';
+        langBtn.title = isEn ? 'Switch to Vietnamese (Tiếng Việt)' : 'Đổi sang English (EN)';
+      }
 
       const objEl = document.getElementById('objLbl');
       const objVal = (!s.isOverview && s.objective) ? String(s.objective).trim() : '';

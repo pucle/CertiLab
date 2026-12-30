@@ -123,6 +123,7 @@ internal static class Program
                 diagLog = args[i + 1];
         }
         DockDiagLogger.Init(diag, diagLog);
+        InstallGlobalCrashLogging();
 
         // 3. Emergency CLI screen reset (--reset-screen)
         if (args.Any(a => a.Equals("--reset-screen", StringComparison.OrdinalIgnoreCase)))
@@ -265,7 +266,7 @@ internal static class Program
                         {
                             using var webHome = new CertiLabWebHomeForm(forceDark ?? false);
                             if (webHome.ShowDialog() != DialogResult.OK)
-                                return;
+                                break;
                             examPath = webHome.LaunchExamPath;
                             lockedHost = webHome.LaunchApp;
                             mode = webHome.LaunchMode;
@@ -337,6 +338,39 @@ internal static class Program
                 standaloneNoArgs = true;
             }
         }
+        // Guarantee clean process exit after Home/Dock closes (never leave zombie WebView2/COM/timer threads; pending sync stays durable on disk).
+        try { Application.ExitThread(); } catch { }
+        Environment.Exit(0);
+    }
+
+    internal static void LogCrash(string source, Exception? ex)
+    {
+        try
+        {
+            var dir = Path.Combine(AppBrand.DataDir, "logs");
+            Directory.CreateDirectory(dir);
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{source}] v{UpdateService.CurrentVersion} {ex?.ToString() ?? "(null exception)"}{Environment.NewLine}{new string('-', 60)}{Environment.NewLine}";
+            File.AppendAllText(Path.Combine(dir, "crash.log"), line);
+        }
+        catch { }
+    }
+
+    private static void InstallGlobalCrashLogging()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            LogCrash("ThreadException", e.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            LogCrash("UnhandledException", e.ExceptionObject as Exception);
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogCrash("UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
     }
 
     private static int RunApiWakeSelfTest(int simulateSlowSeconds)
