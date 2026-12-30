@@ -1086,19 +1086,6 @@ async def audit_starter_and_solved_pair(
     app_norm = str(exam_obj.get("app") or "excel").strip().lower()
     ext = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}.get(app_norm, ".xlsx")
 
-    # Optional sheet existence validation for Excel starter workbook
-    ao = _ao()
-    ref_errors: list[dict[str, Any]] = []
-    if app_norm == "excel":
-        try:
-            sheets = _extract_xlsx_sheets(s_bytes)
-            ref_errors = [
-                e for e in ao.validate_practice_exam_strict(exam_obj, known_sheets=sheets)
-                if e.get("severity") != "warning"
-            ]
-        except zipfile.BadZipFile:
-            raise HTTPException(400, "File dữ liệu gốc không phải định dạng Office OOXML hợp lệ.")
-
     practical_projects = [p for p in (exam_obj.get("projects") or []) if p.get("tasks")]
     pid_filter = (project_id or "").strip()
     if pid_filter:
@@ -1115,6 +1102,20 @@ async def audit_starter_and_solved_pair(
 
     audited_project_id = str(target_projects[0].get("id") or "p1") if target_projects else ""
     project_hash = _project_audit_hash(app_norm, target_projects[0]) if target_projects else ""
+
+    # Optional sheet existence validation for Excel starter workbook (scoped to target_projects ONLY)
+    ao = _ao()
+    ref_errors: list[dict[str, Any]] = []
+    if app_norm == "excel":
+        try:
+            sheets = _extract_xlsx_sheets(s_bytes)
+            scoped_exam = {**exam_obj, "projects": target_projects}
+            ref_errors = [
+                e for e in ao.validate_practice_exam_strict(scoped_exam, known_sheets=sheets)
+                if e.get("severity") != "warning"
+            ]
+        except zipfile.BadZipFile:
+            raise HTTPException(400, "File dữ liệu gốc không phải định dạng Office OOXML hợp lệ.")
 
     starter_earned = 0.0
     starter_max = 0.0
@@ -1217,3 +1218,301 @@ async def audit_starter_and_solved_pair(
             )
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# 8. Step 4: Versioned Starter Assets & Publish-to-Exam-Set (Student Delivery)
+# ---------------------------------------------------------------------------
+_MEDIA_BY_EXT = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+
+def _storage():
+    import os
+    from storage import get_storage
+    return get_storage(Path(os.environ.get("LMS_DATA", "data")))
+
+
+@router.post("/exams/{exam_id}/upload-starter")
+async def upload_authoring_starter_asset(
+    exam_id: str,
+    project_id: str = Form(...),
+    file: UploadFile = File(...),
+    user=Depends(_require_author),
+):
+    """Store starter file privately in storage backend, strictly enforcing audited SHA-256."""
+    db = _db()
+    uid = _uid(user)
+    ex = db.fetchone("SELECT * FROM authoring_exams WHERE id=?", (exam_id,))
+    if not ex:
+        raise HTTPException(404, "Không tìm thấy đề.")
+    if ex["owner_id"] != uid and user.get("role") != "admin":
+        raise HTTPException(403, "Bạn không có quyền tải file gốc cho đề này.")
+
+    payload = json.loads(ex["exam_json"] or "{}")
+    pid = project_id.strip()
+    audited_projects = payload.get("auditedProjects") or {}
+    expected_sha = str((audited_projects.get(pid) or {}).get("starterSha256") or "").strip().lower()
+    if not expected_sha:
+        raise HTTPException(
+            400,
+            f"Project '{pid}' chưa có mã băm SHA-256 đã kiểm định. Hãy kiểm định và xuất bản đề trước.",
+        )
+
+    raw = await file.read(_MAX_AUDIT_UPLOAD_BYTES + 1)
+    if len(raw) > _MAX_AUDIT_UPLOAD_BYTES:
+        raise HTTPException(413, f"File gốc vượt quá {_MAX_AUDIT_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    actual_sha = hashlib.sha256(raw).hexdigest().lower()
+    if actual_sha != expected_sha:
+        raise HTTPException(
+            400,
+            "SHA-256 file gốc tải lên KHÔNG khớp với file đã kiểm định. Từ chối lưu.",
+        )
+
+    app_norm = str(ex["app"] or "excel").lower()
+    ext = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}.get(app_norm, ".xlsx")
+    ver = int(ex["version"])
+    storage_key = f"authoring_starters/{exam_id}/v{ver}/{pid}{ext}"
+    media_type = _MEDIA_BY_EXT.get(ext, "application/octet-stream")
+    _storage().put_bytes(storage_key, raw, media_type)
+
+    now = _now_iso()
+    db.execute(
+        """INSERT INTO authoring_starter_assets
+           (id, exam_id, version, project_id, storage_key, filename, media_type, sha256, size_bytes, uploaded_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (exam_id, version, project_id) DO UPDATE SET
+               storage_key=excluded.storage_key,
+               filename=excluded.filename,
+               media_type=excluded.media_type,
+               sha256=excluded.sha256,
+               size_bytes=excluded.size_bytes,
+               uploaded_by=excluded.uploaded_by,
+               created_at=excluded.created_at""",
+        (uuid.uuid4().hex[:12], exam_id, ver, pid, storage_key, f"{pid}{ext}", media_type, actual_sha, len(raw), uid, now),
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "examId": exam_id,
+        "version": ver,
+        "projectId": pid,
+        "sha256": actual_sha,
+        "sizeBytes": len(raw),
+    }
+
+
+class PublishToExamSetReq(BaseModel):
+    class_id: str = ""
+    mode: str = "assignment"
+    max_attempts: int = 1
+    scoring_policy: str = "highest"
+
+
+@router.post("/exams/{exam_id}/publish-to-exam-set")
+def publish_authoring_exam_to_exam_set(
+    exam_id: str,
+    req: PublishToExamSetReq,
+    user=Depends(_require_staff),
+):
+    """Bridge an audited public authoring exam into the existing exam_sets delivery flow (immutable version)."""
+    db = _db()
+    uid = _uid(user)
+    ex = db.fetchone("SELECT * FROM authoring_exams WHERE id=?", (exam_id,))
+    if not ex:
+        raise HTTPException(404, "Không tìm thấy đề.")
+    if ex["owner_id"] != uid and user.get("role") != "admin":
+        raise HTTPException(403, "Bạn không có quyền giao đề này.")
+    if not ex["is_public"]:
+        raise HTTPException(400, "Chỉ đề đã kiểm định & xuất bản công khai (is_public=1) mới giao được cho lớp.")
+
+    ver = int(ex["version"])
+    payload = json.loads(ex["exam_json"] or "{}")
+    practical_projects = [p for p in (payload.get("projects") or []) if p.get("tasks")]
+    if not practical_projects:
+        raise HTTPException(400, "Đề chưa có project/câu hỏi thực hành nào.")
+
+    assets = db.fetchall(
+        "SELECT project_id, sha256, filename FROM authoring_starter_assets WHERE exam_id=? AND version=?",
+        (exam_id, ver),
+    )
+    asset_map = {r["project_id"]: r for r in assets}
+    for proj in practical_projects:
+        pid = str(proj.get("id") or "")
+        if pid not in asset_map:
+            raise HTTPException(
+                400,
+                f"Project '{proj.get('title') or pid}' chưa tải file gốc đã kiểm định lên hệ thống lưu trữ.",
+            )
+
+    now = _now_iso()
+    es_id = f"es_auth_{uuid.uuid4().hex[:10]}"
+    source_tag = f"{exam_id}@v{ver}"
+    settings = {
+        "contentKind": "practice",
+        "app": ex["app"],
+        "sourceAuthoringExamId": exam_id,
+        "sourceAuthoringVersion": ver,
+        "assignedClassId": req.class_id.strip(),
+        "projects": [
+            {
+                "id": str(p.get("id") or ""),
+                "title": str(p.get("title") or p.get("id") or ""),
+                "starterUrl": f"/api/authoring/exams/{exam_id}/projects/{p.get('id')}/starter?version={ver}",
+                "starterSha256": asset_map[str(p.get("id") or "")]["sha256"],
+            }
+            for p in practical_projects
+        ],
+    }
+
+    db.execute(
+        """INSERT INTO exam_sets
+           (id, owner_id, title, description, mode, duration_minutes, max_attempts, scoring_policy, source_exam_id, exam_json_key, settings_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)""",
+        (
+            es_id,
+            uid,
+            f"{ex['title']} (v{ver})",
+            f"Xuất từ Authoring Studio ({source_tag})",
+            req.mode if req.mode in ("assignment", "practice", "exam", "live") else "assignment",
+            int(ex["duration_minutes"]),
+            max(0, int(req.max_attempts)),
+            req.scoring_policy if req.scoring_policy in ("highest", "latest", "average") else "highest",
+            source_tag,
+            json.dumps(settings, ensure_ascii=False),
+            now,
+        ),
+    )
+
+    order_idx = 0
+    for proj in practical_projects:
+        pid = str(proj.get("id") or "")
+        for t in (proj.get("tasks") or []):
+            qid = f"q_auth_{uuid.uuid4().hex[:10]}"
+            pts = int(sum(float(c.get("points") or 1) for c in (t.get("checks") or []))) or 1
+            # Student-facing payload ONLY: NEVER include checks/graderSpec/solved file!
+            student_payload = {
+                "prompt": str(t.get("text") or ""),
+                "hints": list(t.get("hints") or []),
+                "projectId": pid,
+                "projectTitle": str(proj.get("title") or pid),
+                "starterUrl": f"/api/authoring/exams/{exam_id}/projects/{pid}/starter?version={ver}",
+                "starterSha256": asset_map[pid]["sha256"],
+            }
+            db.execute(
+                """INSERT INTO questions
+                   (id, owner_id, title, q_type, topic_tag, difficulty, points, payload_json, grader_spec_json, template_key, created_at, updated_at)
+                   VALUES (?, ?, ?, 'excel_task', ?, 'medium', ?, ?, ?, ?, ?, ?)""",
+                (
+                    qid,
+                    uid,
+                    str(t.get("text") or f"{pid}")[:180],
+                    str(ex["app"]).upper(),
+                    pts,
+                    json.dumps(student_payload, ensure_ascii=False),
+                    json.dumps(t, ensure_ascii=False),  # server-only grading spec
+                    f"authoring_starters/{exam_id}/v{ver}/{pid}",
+                    now,
+                    now,
+                ),
+            )
+            db.execute(
+                "INSERT INTO exam_set_items (id, exam_set_id, question_id, order_index, points_override) VALUES (?, ?, ?, ?, ?)",
+                (f"esi_{uuid.uuid4().hex[:10]}", es_id, qid, order_idx, pts),
+            )
+            order_idx += 1
+
+    if req.class_id.strip():
+        db.execute(
+            """INSERT OR REPLACE INTO assignment_configs
+               (assignment_id, owner_id, class_id, scoring_policy, exam_mode, duration_minutes, settings_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                es_id,
+                uid,
+                req.class_id.strip(),
+                req.scoring_policy if req.scoring_policy in ("highest", "latest", "average") else "highest",
+                req.mode if req.mode in ("assignment", "practice", "exam", "live") else "assignment",
+                int(ex["duration_minutes"]),
+                json.dumps({"examSetId": es_id, "sourceExamId": source_tag}, ensure_ascii=False),
+            ),
+        )
+
+    db.commit()
+    return {
+        "ok": True,
+        "examSetId": es_id,
+        "examId": exam_id,
+        "version": ver,
+        "classId": req.class_id.strip(),
+        "questionCount": order_idx,
+        "projects": settings["projects"],
+    }
+
+
+@router.get("/exams/{exam_id}/projects/{project_id}/starter")
+def download_authoring_starter_asset(
+    exam_id: str,
+    project_id: str,
+    version: int = Query(0),
+    user=Depends(require_user),
+):
+    """Download private starter file. Enforces strict authorization & returns X-Starter-Sha256."""
+    from fastapi.responses import Response
+    db = _db()
+    uid = _uid(user)
+    role = str(user.get("role") or "")
+    ex = db.fetchone("SELECT id, owner_id, version, is_public FROM authoring_exams WHERE id=?", (exam_id,))
+    if not ex:
+        raise HTTPException(404, "Không tìm thấy đề.")
+
+    target_ver = version if version > 0 else int(ex["version"])
+
+    # Authorization: owner/admin/teacher OR student enrolled in a class assigned this exam_id@v{target_ver}
+    allowed = (role in ("admin", "teacher")) or (ex["owner_id"] == uid)
+    if not allowed:
+        student_code = str(user.get("studentCode") or user.get("student_code") or "").strip()
+        if student_code:
+            ac_rows = db.fetchall(
+                "SELECT class_id, settings_json FROM assignment_configs WHERE class_id != ''"
+            )
+            tag = f"{exam_id}@v{target_ver}"
+            for r in ac_rows:
+                try:
+                    st = json.loads(r.get("settings_json") or "{}")
+                except Exception:
+                    st = {}
+                if st.get("sourceExamId") == tag:
+                    enr = db.fetchone(
+                        "SELECT id FROM class_students WHERE class_id=? AND LOWER(student_code)=LOWER(?)",
+                        (r["class_id"], student_code),
+                    )
+                    if enr:
+                        allowed = True
+                        break
+    if not allowed:
+        raise HTTPException(403, "Bạn không thuộc lớp được giao đề này.")
+
+    asset = db.fetchone(
+        "SELECT * FROM authoring_starter_assets WHERE exam_id=? AND version=? AND project_id=?",
+        (exam_id, target_ver, project_id.strip()),
+    )
+    if not asset:
+        raise HTTPException(404, "Không tìm thấy file gốc cho project này.")
+
+    raw = _storage().get_bytes(asset["storage_key"])
+    actual_sha = hashlib.sha256(raw).hexdigest().lower()
+    if actual_sha != str(asset["sha256"]).lower():
+        raise HTTPException(500, "Lỗi toàn vẹn file gốc trên hệ thống lưu trữ (SHA-256 không khớp).")
+
+    return Response(
+        content=raw,
+        media_type=asset["media_type"],
+        headers={
+            "Content-Disposition": f'attachment; filename="{asset["filename"]}"',
+            "X-Starter-Sha256": actual_sha,
+        },
+    )
