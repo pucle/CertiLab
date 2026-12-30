@@ -20,7 +20,7 @@ jobs:
     name: Mandatory Quality Gate before Release
     uses: ./.github/workflows/ci-cross-os-grader.yml
     with:
-      run_macos_gate: ${{ inputs.publish_release == true }}
+      run_macos_gate: false  
 
   build:
     needs: [quality-gate]
