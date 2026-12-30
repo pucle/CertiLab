@@ -66,6 +66,7 @@ class SaveExamReq(BaseModel):
     summary: str = "Cập nhật đề"
     exam: dict[str, Any]
     audit_token: str = ""
+    starter_sha256: str = ""
 
 
 def _exam_audit_hash(exam_obj: dict[str, Any]) -> str:
@@ -125,11 +126,20 @@ def save_authoring_exam(req: SaveExamReq, user=Depends(_require_author)):
     exam_payload["durationMinutes"] = req.duration_minutes
     exam_payload["passingScore"] = req.passing_score
 
-    # Server-enforced publish gate: public practical exams with tasks require a matching audit_token
+    # Server-enforced publish gate: public practical exams must pass strict validation AND matching audit_token (bound to examHash + starterSha256)
     has_practical_tasks = any(
         bool(p.get("tasks")) for p in (exam_payload.get("projects") or [])
     )
     if req.is_public and has_practical_tasks:
+        val_errs = [
+            e for e in _ao().validate_practice_exam_strict(exam_payload)
+            if e.get("severity") != "warning"
+        ]
+        if val_errs:
+            raise HTTPException(
+                400,
+                f"Đề chưa hợp lệ ({len(val_errs)} lỗi), không thể xuất bản công khai: {val_errs[0].get('reasonVi')}",
+            )
         from auth import decode_token
         if not req.audit_token:
             raise HTTPException(
@@ -141,16 +151,32 @@ def save_authoring_exam(req: SaveExamReq, user=Depends(_require_author)):
         except Exception:
             raise HTTPException(400, "Chứng nhận kiểm định cặp file không hợp lệ hoặc đã hết hạn. Vui lòng kiểm định lại.")
         expected_hash = _exam_audit_hash(exam_payload)
+        tok_starter_sha = str(claims.get("starterSha256") or "").strip().lower()
         if (
             claims.get("typ") != "exam_audit"
             or not claims.get("ok")
             or claims.get("uid") != uid
             or claims.get("examHash") != expected_hash
+            or not tok_starter_sha
         ):
             raise HTTPException(
                 400,
                 "Nội dung đề đã thay đổi sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file trước khi xuất bản.",
             )
+        submitted_starter_sha = (req.starter_sha256 or "").strip().lower()
+        if submitted_starter_sha and submitted_starter_sha != tok_starter_sha:
+            raise HTTPException(
+                400,
+                "File gốc đã thay đổi (lệch mã băm SHA-256) sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file.",
+            )
+        for proj in (exam_payload.get("projects") or []):
+            p_sha = str(proj.get("templateSha256") or "").strip().lower()
+            if p_sha and p_sha != tok_starter_sha:
+                raise HTTPException(
+                    400,
+                    f"File gốc của project '{proj.get('title') or proj.get('id')}' không khớp SHA-256 đã kiểm định. Vui lòng kiểm định lại.",
+                )
+        exam_payload["auditedStarterSha256"] = tok_starter_sha
 
     exam_json_str = json.dumps(exam_payload, ensure_ascii=False)
 
@@ -689,8 +715,8 @@ def _ao():
 
 @router.get("/catalog")
 def get_authoring_catalog():
-    """Live catalog of all grader checks parsed directly from Core/CheckSpecs.cs."""
-    return _ao().get_check_catalog()
+    """Live catalog of pair-verified grader checks parsed directly from Core/CheckSpecs.cs."""
+    return _ao().get_check_catalog(include_unverified=False)
 
 
 @router.get("/samples")
@@ -1063,16 +1089,27 @@ async def audit_starter_and_solved_pair(
         and solved_earned >= solved_max
     )
     exam_hash = _exam_audit_hash(exam_obj)
+    starter_sha256 = hashlib.sha256(s_bytes).hexdigest()
+    solved_sha256 = hashlib.sha256(a_bytes).hexdigest()
     audit_token = ""
     if passed:
         from auth import issue_token
         audit_token = issue_token(
-            {"typ": "exam_audit", "examHash": exam_hash, "uid": _uid(user), "ok": True},
+            {
+                "typ": "exam_audit",
+                "examHash": exam_hash,
+                "starterSha256": starter_sha256,
+                "solvedSha256": solved_sha256,
+                "uid": _uid(user),
+                "ok": True,
+            },
             ttl_seconds=6 * 3600,
         )
     return {
         "ok": passed,
         "examHash": exam_hash,
+        "starterSha256": starter_sha256,
+        "solvedSha256": solved_sha256,
         "auditToken": audit_token,
         "graderUnavailable": grader_unavailable,
         "starterScore": starter_earned,

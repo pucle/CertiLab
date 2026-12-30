@@ -50,46 +50,78 @@ def _infer_app_for_check(check_type: str) -> str:
     return "excel"
 
 
-def get_check_catalog() -> dict[str, Any]:
-    """Return all 86 grader checks parsed directly from Core/CheckSpecs.cs."""
+VERIFIED_AUTHORING_CHECKS: frozenset[str] = frozenset({
+    # Excel (19) — verified starter=0 / solved=full with mospractice-cli.exe
+    "allOf", "anyOf", "cellFill", "cellFormula", "cellValue",
+    "chartExists", "chartTitle", "conditionalFormat", "dataValidation",
+    "definedName", "fontBold", "formulaUses", "freezeRows",
+    "horizontalAlignment", "mergedRange", "numberFormat",
+    "sheetExists", "sheetOrder", "tableExists",
+    # Word (5)
+    "wordPageSetup", "wordParagraphStyle", "wordTableExists",
+    "wordTextContains", "wordTocExists",
+    # PowerPoint (3)
+    "pptSlideHidden", "pptSlideText", "pptTransition",
+})
+
+
+def get_check_catalog(include_unverified: bool = True) -> dict[str, Any]:
+    """Return grader checks parsed directly from Core/CheckSpecs.cs with pair-verification flag."""
     global _CHECK_SPECS_CACHE
-    if _CHECK_SPECS_CACHE is not None:
+    if _CHECK_SPECS_CACHE is None:
+        path = _find_check_specs_path()
+        specs: list[dict[str, Any]] = []
+        if path and path.exists():
+            src = path.read_text(encoding="utf-8")
+            for m in _SPEC_RE.finditer(src):
+                ctype = m.group("type")
+                label = m.group("label")
+                fields = _STR_LIT_RE.findall(m.group("fields") or "")
+                required = _STR_LIT_RE.findall(m.group("req") or "")
+                help_parts = _STR_LIT_RE.findall(m.group("help") or "")
+                help_text = "".join(help_parts).replace('\\"', '"')
+                specs.append({
+                    "type": ctype,
+                    "app": _infer_app_for_check(ctype),
+                    "label": label,
+                    "fields": fields,
+                    "required": required,
+                    "help": help_text,
+                    "verifiedPair": ctype in VERIFIED_AUTHORING_CHECKS,
+                })
+        by_type = {s["type"]: s for s in specs}
+        by_app = {
+            "excel": [s for s in specs if s["app"] == "excel"],
+            "word": [s for s in specs if s["app"] == "word"],
+            "powerpoint": [s for s in specs if s["app"] == "powerpoint"],
+        }
+        _CHECK_SPECS_CACHE = {
+            "source": str(path) if path else "unavailable",
+            "total": len(specs),
+            "all": specs,
+            "byType": by_type,
+            "byApp": by_app,
+        }
+
+    if include_unverified:
         return _CHECK_SPECS_CACHE
 
-    path = _find_check_specs_path()
-    specs: list[dict[str, Any]] = []
-    if path and path.exists():
-        src = path.read_text(encoding="utf-8")
-        for m in _SPEC_RE.finditer(src):
-            ctype = m.group("type")
-            label = m.group("label")
-            fields = _STR_LIT_RE.findall(m.group("fields") or "")
-            required = _STR_LIT_RE.findall(m.group("req") or "")
-            help_parts = _STR_LIT_RE.findall(m.group("help") or "")
-            help_text = "".join(help_parts).replace('\\"', '"')
-            specs.append({
-                "type": ctype,
-                "app": _infer_app_for_check(ctype),
-                "label": label,
-                "fields": fields,
-                "required": required,
-                "help": help_text,
-            })
-
-    by_type = {s["type"]: s for s in specs}
-    by_app = {
-        "excel": [s for s in specs if s["app"] == "excel"],
-        "word": [s for s in specs if s["app"] == "word"],
-        "powerpoint": [s for s in specs if s["app"] == "powerpoint"],
+    vis = [s for s in _CHECK_SPECS_CACHE["all"] if s.get("verifiedPair")]
+    hidden = [s["type"] for s in _CHECK_SPECS_CACHE["all"] if not s.get("verifiedPair")]
+    return {
+        "source": _CHECK_SPECS_CACHE["source"],
+        "total": len(vis),
+        "totalAll": _CHECK_SPECS_CACHE["total"],
+        "hiddenCount": len(hidden),
+        "hiddenChecks": hidden,
+        "all": vis,
+        "byType": {s["type"]: s for s in vis},
+        "byApp": {
+            "excel": [s for s in vis if s["app"] == "excel"],
+            "word": [s for s in vis if s["app"] == "word"],
+            "powerpoint": [s for s in vis if s["app"] == "powerpoint"],
+        },
     }
-    _CHECK_SPECS_CACHE = {
-        "source": str(path) if path else "unavailable",
-        "total": len(specs),
-        "all": specs,
-        "byType": by_type,
-        "byApp": by_app,
-    }
-    return _CHECK_SPECS_CACHE
 
 
 # ---------------------------------------------------------------------------

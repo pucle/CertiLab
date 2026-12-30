@@ -41,7 +41,7 @@ export function StrictAuthoringPanel({
 }: {
   app: SubjectApp;
   accentColor: string;
-  onConfirmedDocument?: (kind: ModeKind, doc: any, auditToken?: string) => void;
+  onConfirmedDocument?: (kind: ModeKind, doc: any, auditToken?: string, starterSha256?: string) => void;
 }) {
   const [kind, setKind] = useState<ModeKind>('practice');
   const [way, setWay] = useState<InputWay>('form');
@@ -81,17 +81,26 @@ export function StrictAuthoringPanel({
   const [solvedFile, setSolvedFile] = useState<File | null>(null);
   const [auditResult, setAuditResult] = useState<any | null>(null);
   const [auditToken, setAuditToken] = useState('');
+  const [starterSha256, setStarterSha256] = useState('');
 
-  const invalidateAudit = () => {
+  const invalidateAudit = (clearPreview: boolean = false) => {
     setAuditResult(null);
     setAuditToken('');
+    setStarterSha256('');
     setConfirmed(false);
+    if (clearPreview) {
+      setUnderstanding(null);
+      setParsedDoc(null);
+    }
   };
 
   const clearFeedback = () => {
     setErrors([]);
     setWarnings([]);
     setMsg('');
+    setUnderstanding(null);
+    setParsedDoc(null);
+    setConfirmed(false);
   };
 
   const switchWay = (next: InputWay) => {
@@ -208,16 +217,18 @@ export function StrictAuthoringPanel({
       });
       setErrors(res.errors || []);
       setWarnings(res.warnings || []);
-      setUnderstanding(res.machineUnderstanding || null);
-      setParsedDoc(doc);
+      setUnderstanding(res.ok ? res.machineUnderstanding || null : null);
+      setParsedDoc(res.ok ? doc : null);
       setMsg(res.ok ? '✓ Kiểm tra hợp lệ! Xem mục "Máy hiểu như sau" bên dưới để xác nhận.' : `✗ Phát hiện ${(res.errors || []).length} lỗi cần sửa.`);
     } catch (e: any) {
+      setUnderstanding(null);
+      setParsedDoc(null);
       setMsg(e.message || 'Không thể kiểm tra đề.');
     }
   };
 
   const runParseOutline = async () => {
-    invalidateAudit();
+    invalidateAudit(true);
     try {
       const res = await apiFetch<any>('/api/authoring/parse-outline', {
         method: 'POST',
@@ -229,6 +240,8 @@ export function StrictAuthoringPanel({
       setParsedDoc(res.ok ? res.document || null : null);
       setMsg(res.ok ? '✓ Đọc dàn ý thành công! Xem mục "Máy hiểu như sau" để xác nhận.' : `✗ Chặn xuất bản: ${(res.errors || []).length} lỗi trong dàn ý.`);
     } catch (e: any) {
+      setUnderstanding(null);
+      setParsedDoc(null);
       setMsg(e.message || 'Không thể phân tích dàn ý.');
     }
   };
@@ -247,9 +260,11 @@ export function StrictAuthoringPanel({
       const res = await apiFetch<any>('/api/authoring/audit-pair', { method: 'POST', body: fd });
       setAuditResult(res);
       setAuditToken(res.ok && res.auditToken ? res.auditToken : '');
+      setStarterSha256(res.ok && res.starterSha256 ? res.starterSha256 : '');
       setMsg(res.messageVi || '');
     } catch (e: any) {
       setAuditToken('');
+      setStarterSha256('');
       setMsg(e.message || 'Không thể kiểm định cặp file.');
     }
   };
@@ -399,7 +414,7 @@ export function StrictAuthoringPanel({
           <input
             className="input"
             value={examTitle}
-            onChange={(e) => { setExamTitle(e.target.value); invalidateAudit(); }}
+            onChange={(e) => { setExamTitle(e.target.value); invalidateAudit(true); }}
             style={{ width: '100%', marginBottom: 12 }}
           />
 
@@ -550,7 +565,7 @@ export function StrictAuthoringPanel({
             className="input"
             rows={14}
             value={outlineText}
-            onChange={(e) => { setOutlineText(e.target.value); invalidateAudit(); }}
+            onChange={(e) => { setOutlineText(e.target.value); invalidateAudit(true); }}
             placeholder="Dán dàn ý văn bản vào đây hoặc nạp mẫu từ tab 'File mẫu & Dàn ý trống'..."
             style={{ width: '100%', fontFamily: 'Consolas, monospace', fontSize: 12.5, marginBottom: 10 }}
           />
@@ -609,36 +624,48 @@ export function StrictAuthoringPanel({
           {!samples ? (
             <p className="muted">Đang tải danh sách mẫu…</p>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
-              <div style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12 }}>
-                <div style={{ fontWeight: 700, marginBottom: 6 }}>Đề Quiz (đủ 5 loại câu)</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12, minWidth: 0, overflow: 'hidden' }}>
+                <div style={{ fontWeight: 700, marginBottom: 8 }}>Đề Quiz (đủ 5 loại câu)</div>
                 <div style={{ display: 'grid', gap: 6 }}>
-                  <button type="button" className="btn sm" onClick={() => downloadTextFile('quiz-sample.txt', samples.quiz.sampleOutline)}>Tải dàn ý mẫu Quiz</button>
-                  <button type="button" className="btn sm" onClick={() => downloadTextFile('quiz-blank.txt', samples.quiz.blankOutline)}>Tải dàn ý trống Quiz</button>
-                  <button type="button" className="btn sm" onClick={() => downloadTextFile('quiz-prompt.txt', samples.quiz.prompt)}>Tải prompt mẫu Quiz</button>
+                  <button type="button" className="btn sm" style={{ width: '100%', whiteSpace: 'normal', textAlign: 'center', boxSizing: 'border-box' }} onClick={() => downloadTextFile('quiz-sample.txt', samples.quiz.sampleOutline)}>Tải dàn ý mẫu</button>
+                  <button type="button" className="btn sm ghost" style={{ width: '100%', whiteSpace: 'normal', textAlign: 'center', boxSizing: 'border-box' }} onClick={() => downloadTextFile('quiz-blank.txt', samples.quiz.blankOutline)}>Tải dàn ý trống</button>
+                  <button type="button" className="btn sm ghost" style={{ width: '100%', whiteSpace: 'normal', textAlign: 'center', boxSizing: 'border-box' }} onClick={() => downloadTextFile('quiz-prompt.txt', samples.quiz.prompt)}>Tải prompt mẫu</button>
                 </div>
               </div>
               {(['excel', 'word', 'powerpoint'] as SubjectApp[]).map((a) => {
                 const b = samples.practice[a]?.bundle;
+                const ext = a === 'excel' ? '.xlsx' : a === 'word' ? '.docx' : '.pptx';
+                const btnStyle: React.CSSProperties = {
+                  width: '100%',
+                  maxWidth: '100%',
+                  whiteSpace: 'normal',
+                  wordBreak: 'break-word',
+                  textAlign: 'center',
+                  textDecoration: 'none',
+                  boxSizing: 'border-box',
+                  lineHeight: 1.3,
+                  padding: '7px 10px',
+                };
                 return (
-                  <div key={a} style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12 }}>
-                    <div style={{ fontWeight: 700, marginBottom: 6 }}>Thực hành {a.toUpperCase()}</div>
+                  <div key={a} style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12, minWidth: 0, overflow: 'hidden' }}>
+                    <div style={{ fontWeight: 700, marginBottom: 8 }}>Thực hành {a.toUpperCase()}</div>
                     <div style={{ display: 'grid', gap: 6 }}>
                       {b && (
                         <>
-                          <a className="btn sm primary" style={{ textAlign: 'center', textDecoration: 'none' }} href={`${API_BASE}${b.starterUrl}`} download={b.starterName}>
-                            Tải file gốc ({b.starterName})
+                          <a className="btn sm primary" style={btnStyle} href={`${API_BASE}${b.starterUrl}`} download={b.starterName}>
+                            File gốc ({ext})
                           </a>
-                          <a className="btn sm" style={{ textAlign: 'center', textDecoration: 'none' }} href={`${API_BASE}${b.solvedUrl}`} download={b.solvedName}>
-                            Tải file đáp án ({b.solvedName})
+                          <a className="btn sm" style={btnStyle} href={`${API_BASE}${b.solvedUrl}`} download={b.solvedName}>
+                            File đáp án ({ext})
                           </a>
-                          <a className="btn sm" style={{ textAlign: 'center', textDecoration: 'none' }} href={`${API_BASE}${b.outlineUrl}`} download={b.outlineName}>
-                            Tải dàn ý khớp file mẫu
+                          <a className="btn sm" style={btnStyle} href={`${API_BASE}${b.outlineUrl}`} download={b.outlineName}>
+                            Dàn ý khớp file mẫu
                           </a>
                         </>
                       )}
-                      <button type="button" className="btn sm ghost" onClick={() => downloadTextFile(`${a}-blank.txt`, samples.practice[a].blankOutline)}>Tải dàn ý trống {a}</button>
-                      <button type="button" className="btn sm ghost" onClick={() => downloadTextFile(`${a}-prompt.txt`, samples.practice[a].prompt)}>Tải prompt mẫu {a}</button>
+                      <button type="button" className="btn sm ghost" style={btnStyle} onClick={() => downloadTextFile(`${a}-blank.txt`, samples.practice[a].blankOutline)}>Dàn ý trống</button>
+                      <button type="button" className="btn sm ghost" style={btnStyle} onClick={() => downloadTextFile(`${a}-prompt.txt`, samples.practice[a].prompt)}>Prompt mẫu</button>
                     </div>
                   </div>
                 );
@@ -731,7 +758,7 @@ export function StrictAuthoringPanel({
               disabled={!confirmed}
               className="btn primary"
               style={{ background: accentColor, borderColor: accentColor }}
-              onClick={() => onConfirmedDocument?.(kind, parsedDoc, auditToken)}
+              onClick={() => onConfirmedDocument?.(kind, parsedDoc, auditToken, starterSha256)}
             >
               Xác nhận &amp; Đưa vào đề thi
             </button>

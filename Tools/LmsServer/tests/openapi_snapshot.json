@@ -5150,6 +5150,7 @@
         "is_public",
         "office_version",
         "passing_score",
+        "starter_sha256",
         "summary",
         "title"
       ],

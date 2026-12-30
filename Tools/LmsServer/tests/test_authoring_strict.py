@@ -290,5 +290,56 @@ def test_sample_bundles_audit_pair_and_server_publish_gate():
             )
             assert r_tamper.status_code == 400
 
+            # 5. Public publish WITH SWAPPED starter_sha256 -> BLOCKED 400
+            assert aud.get("starterSha256")
+            r_swap = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={
+                    "app": app,
+                    "title": exam_obj["title"],
+                    "is_public": True,
+                    "exam": exam_obj,
+                    "audit_token": aud["auditToken"],
+                    "starter_sha256": "0" * 64,
+                },
+            )
+            assert r_swap.status_code == 400
+
+            # 6. Public publish WITH matching starter_sha256 -> ALLOWED 200
+            r_ok_sha = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={
+                    "app": app,
+                    "title": exam_obj["title"],
+                    "is_public": True,
+                    "exam": exam_obj,
+                    "audit_token": aud["auditToken"],
+                    "starter_sha256": aud["starterSha256"],
+                },
+            )
+            assert r_ok_sha.status_code == 200, r_ok_sha.text
+
+            # 7. Public publish WITH INVALID schema (cross-subject check) -> BLOCKED 400
+            bad_exam = json.loads(json.dumps(exam_obj))
+            bad_exam["projects"][0]["tasks"][0]["checks"] = [{"type": "wordParagraphStyle", "expected": "Heading1", "points": 5}]
+            r_bad = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": bad_exam, "audit_token": aud["auditToken"]},
+            )
+            assert r_bad.status_code == 400
+
+            # 8. Catalog API returns ONLY pair-verified checks (19/5/3 = 27)
+            cat_res = c.get("/api/authoring/catalog")
+            assert cat_res.status_code == 200
+            cj = cat_res.json()
+            assert cj["total"] == 27
+            assert cj["hiddenCount"] == 59
+            assert len(cj["byApp"]["excel"]) == 19
+            assert len(cj["byApp"]["word"]) == 5
+            assert len(cj["byApp"]["powerpoint"]) == 3
+
     db_mod.reset_db_cache()
 

@@ -103,8 +103,9 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
   const [inboxSelected, setInboxSelected] = useState<Record<string, boolean>>({});
 
   // Live check catalog counts (single source of truth from Core/CheckSpecs.cs)
-  const [liveCounts, setLiveCounts] = useState<Record<SubjectApp, number>>({ excel: 44, word: 21, powerpoint: 21 });
+  const [liveCounts, setLiveCounts] = useState<Record<SubjectApp, number>>({ excel: 19, word: 5, powerpoint: 3 });
   const [auditToken, setAuditToken] = useState('');
+  const [starterSha256, setStarterSha256] = useState('');
 
   useEffect(() => {
     apiFetch<any>('/api/authoring/catalog')
@@ -203,6 +204,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
           summary: `Khởi tạo từ Authoring Studio (${SUBJECT_CONFIGS[selectedApp].examCode})`,
           exam: composedExam || { app: selectedApp, projects: [] },
           audit_token: auditToken,
+          starter_sha256: starterSha256,
         }),
       });
       setMsg(`Đã lưu đề "${res.title}" (v${res.version}, mã ${res.id}).`);
@@ -441,10 +443,11 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
         <StrictAuthoringPanel
           app={selectedApp}
           accentColor={cfg.color}
-          onConfirmedDocument={(k, doc, token) => {
+          onConfirmedDocument={(k, doc, token, sha) => {
             if (k === 'practice' && doc) {
               setComposedExam(doc);
               setAuditToken(token || '');
+              setStarterSha256(sha || '');
               setTitle(doc.title || title);
               setTab('exams');
               setMsg('Đã xác nhận logic chấm ("Máy hiểu như sau"). Bấm "Lưu phiên bản đề" để lưu.');
