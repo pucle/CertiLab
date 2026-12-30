@@ -61,6 +61,8 @@ def resolve_room_settings(raw_settings: dict[str, Any] | None = None) -> dict[st
         "pvpBracket",
         "countdownSec",
         "introSec",
+        "shuffleQuestions",
+        "shuffleOptions",
     ):
         if k in raw and raw[k] is not None:
             base[k] = raw[k]

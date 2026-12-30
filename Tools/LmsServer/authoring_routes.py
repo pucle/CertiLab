@@ -625,3 +625,334 @@ def validate_authoring_exam(req: ValidateExamReq, user=Depends(_require_author))
                     errors.append(f"Project {p_idx} Câu {t_idx}: check '{ctype}' không thuộc môn PowerPoint.")
 
     return {"valid": len(errors) == 0, "app": app_norm, "errors": errors, "warnings": warnings}
+
+
+# ---------------------------------------------------------------------------
+# 7. Strict Zero-AI Authoring Outline, Catalog, Samples & Starter/Solved Audit
+# ---------------------------------------------------------------------------
+def _ao():
+    import authoring_outline
+    return authoring_outline
+
+
+@router.get("/catalog")
+def get_authoring_catalog():
+    """Live catalog of all grader checks parsed directly from Core/CheckSpecs.cs."""
+    return _ao().get_check_catalog()
+
+
+@router.get("/samples")
+def get_authoring_samples_api():
+    """Downloadable sample Quiz/Practice outlines, blank templates, and schema-derived prompts."""
+    return _ao().get_authoring_samples()
+
+
+@router.get("/prompt")
+def get_authoring_prompt(
+    kind: str = Query("quiz"),
+    app: str = Query("excel"),
+):
+    """Schema-driven prompt text for external chatbots (zero drift with CheckSpecs.cs)."""
+    k = (kind or "quiz").strip().lower()
+    a = (app or "excel").strip().lower()
+    if k not in ("quiz", "practice"):
+        raise HTTPException(400, "kind phải là 'quiz' hoặc 'practice'.")
+    if a not in ("excel", "word", "powerpoint"):
+        raise HTTPException(400, "app phải là 'excel', 'word' hoặc 'powerpoint'.")
+    return {"kind": k, "app": a, "prompt": _ao().build_external_prompt(k, a)}
+
+
+class ParseOutlineReq(BaseModel):
+    kind: str = "quiz"  # quiz | practice
+    text: str = ""
+    knownSheets: list[str] | None = None
+    knownFiles: list[str] | None = None
+
+
+@router.post("/parse-outline")
+def parse_authoring_outline(req: ParseOutlineReq, user=Depends(_require_author)):
+    """Strictly parse a bilingual VI/EN text outline into canonical schema + structured errors."""
+    ao = _ao()
+    k = (req.kind or "quiz").strip().lower()
+    if k == "quiz":
+        res = ao.parse_quiz_outline(req.text or "")
+    elif k == "practice":
+        res = ao.parse_practice_outline(
+            req.text or "",
+            known_sheets=req.knownSheets,
+            known_files=req.knownFiles,
+        )
+    else:
+        raise HTTPException(400, "kind phải là 'quiz' hoặc 'practice'.")
+    all_errs = list(res.get("errors") or [])
+    err_items = [e for e in all_errs if e.get("severity") != "warning"]
+    warn_items = [e for e in all_errs if e.get("severity") == "warning"]
+    return {
+        "ok": bool(res.get("valid")),
+        "valid": bool(res.get("valid")),
+        "kind": k,
+        "document": res.get("data"),
+        "data": res.get("data"),
+        "errors": err_items,
+        "warnings": warn_items,
+        "machineUnderstanding": res.get("understanding"),
+        "understanding": res.get("understanding"),
+    }
+
+
+class ValidateStrictReq(BaseModel):
+    kind: str = "practice"  # quiz | practice
+    app: str = "excel"
+    title: str = ""
+    document: dict[str, Any] = {}
+    knownSheets: list[str] | None = None
+    knownFiles: list[str] | None = None
+
+
+@router.post("/validate-strict")
+def validate_authoring_strict(req: ValidateStrictReq, user=Depends(_require_author)):
+    """Strict structured validation + 'Máy hiểu như sau' preview."""
+    ao = _ao()
+    k = (req.kind or "practice").strip().lower()
+    doc = dict(req.document or {})
+    if req.title and not doc.get("title"):
+        doc["title"] = req.title.strip()
+    if k == "practice":
+        if req.app and not doc.get("app"):
+            doc["app"] = req.app.strip().lower()
+        errs = ao.validate_practice_exam_strict(
+            doc,
+            known_sheets=req.knownSheets,
+            known_files=req.knownFiles,
+        )
+        error_items = [e for e in errs if e.get("severity") != "warning"]
+        warn_items = [e for e in errs if e.get("severity") == "warning"]
+        return {
+            "ok": len(error_items) == 0,
+            "kind": "practice",
+            "errors": error_items,
+            "warnings": warn_items,
+            "machineUnderstanding": ao.build_machine_understanding("practice", doc),
+        }
+    if k == "quiz":
+        errs = []
+        questions = doc.get("questions") or []
+        if not str(doc.get("title") or "").strip():
+            errs.append(ao.make_error(
+                "E_QUIZ_TITLE_MISSING", 0, "title",
+                "Thiếu tiêu đề đề quiz.",
+                "Quiz title is required.",
+                "Nhập tiêu đề đề trước khi xuất bản.",
+                "Provide a quiz title before publishing.",
+            ))
+        if not questions:
+            errs.append(ao.make_error(
+                "E_QUIZ_EMPTY", 0, "questions",
+                "Đề quiz chưa có câu hỏi nào.",
+                "Quiz has no questions.",
+                "Thêm ít nhất một câu hỏi.",
+                "Add at least one question.",
+            ))
+        for i, q in enumerate(questions, 1):
+            qt = str(q.get("qType") or "").strip()
+            if qt not in ("mcq_single", "mcq_multi", "true_false", "short_text", "order"):
+                errs.append(ao.make_error(
+                    "E_QUIZ_UNKNOWN_TYPE", i, f"questions[{i-1}].qType",
+                    f"Câu {i}: loại câu '{qt}' không hợp lệ.",
+                    f"Question {i}: invalid type '{qt}'.",
+                    "Chọn 1 trong: mcq_single, mcq_multi, true_false, short_text, order.",
+                    "Choose one of: mcq_single, mcq_multi, true_false, short_text, order.",
+                ))
+            p = q.get("payload") or {}
+            if not str(p.get("prompt") or q.get("title") or "").strip():
+                errs.append(ao.make_error(
+                    "E_QUIZ_PROMPT_MISSING", i, f"questions[{i-1}].prompt",
+                    f"Câu {i}: thiếu nội dung câu hỏi.",
+                    f"Question {i}: missing prompt.",
+                    "Nhập nội dung câu hỏi.",
+                    "Enter the question prompt.",
+                ))
+            if qt in ("mcq_single", "mcq_multi", "true_false"):
+                opts = p.get("options") or []
+                corr = p.get("correctIndices") or []
+                if len(opts) < 2:
+                    errs.append(ao.make_error(
+                        "E_QUIZ_OPTS_MISSING", i, f"questions[{i-1}].options",
+                        f"Câu {i}: cần ít nhất 2 lựa chọn.",
+                        f"Question {i}: at least 2 options are required.",
+                        "Bổ sung các lựa chọn trả lời.",
+                        "Add at least 2 answer options.",
+                    ))
+                if not corr or any((not isinstance(c, int) or c < 0 or c >= len(opts)) for c in corr):
+                    errs.append(ao.make_error(
+                        "E_QUIZ_ANSWER_INVALID", i, f"questions[{i-1}].correctIndices",
+                        f"Câu {i}: thiếu hoặc sai chỉ số đáp án đúng.",
+                        f"Question {i}: missing or out-of-range correctIndices.",
+                        "Chọn đáp án đúng hợp lệ trong danh sách lựa chọn.",
+                        "Select valid correct option index(es).",
+                    ))
+                if qt in ("mcq_single", "true_false") and len(corr) != 1:
+                    errs.append(ao.make_error(
+                        "E_QUIZ_SINGLE_COUNT", i, f"questions[{i-1}].correctIndices",
+                        f"Câu {i}: loại {qt} chỉ được có đúng 1 đáp án đúng.",
+                        f"Question {i}: {qt} must have exactly 1 correct answer.",
+                        "Chọn đúng 1 đáp án hoặc đổi sang mcq_multi.",
+                        "Select exactly 1 answer or switch to mcq_multi.",
+                    ))
+            elif qt == "short_text":
+                acc = p.get("acceptedAnswers") or []
+                if not acc:
+                    errs.append(ao.make_error(
+                        "E_QUIZ_SHORT_EMPTY", i, f"questions[{i-1}].acceptedAnswers",
+                        f"Câu {i}: thiếu danh sách đáp án chấp nhận.",
+                        f"Question {i}: acceptedAnswers is empty.",
+                        "Nhập ít nhất 1 đáp án chấp nhận.",
+                        "Provide at least 1 accepted answer.",
+                    ))
+            elif qt == "order":
+                items = p.get("items") or []
+                order = p.get("correctOrder") or []
+                if len(items) < 2 or len(order) != len(items):
+                    errs.append(ao.make_error(
+                        "E_QUIZ_ORDER_INVALID", i, f"questions[{i-1}].correctOrder",
+                        f"Câu {i}: thứ tự đúng phải có đủ {len(items)} mục (tối thiểu 2).",
+                        f"Question {i}: correctOrder must match items length (min 2).",
+                        "Đảm bảo các mục và thứ tự đúng khớp nhau.",
+                        "Ensure items and correctOrder match.",
+                    ))
+        error_items = [e for e in errs if e.get("severity") != "warning"]
+        warn_items = [e for e in errs if e.get("severity") == "warning"]
+        return {
+            "ok": len(error_items) == 0,
+            "kind": "quiz",
+            "errors": error_items,
+            "warnings": warn_items,
+            "machineUnderstanding": ao.build_machine_understanding("quiz", doc),
+        }
+    raise HTTPException(400, "kind phải là 'quiz' hoặc 'practice'.")
+
+
+def _extract_xlsx_sheets(raw_bytes: bytes) -> list[str]:
+    sheets: list[str] = []
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=True) as tf:
+        tf.write(raw_bytes)
+        tf.flush()
+        with zipfile.ZipFile(tf.name, "r") as z:
+            if "xl/workbook.xml" in z.namelist():
+                wb = ET.fromstring(z.read("xl/workbook.xml"))
+                for el in wb.iter():
+                    if el.tag.endswith("}sheet"):
+                        nm = el.attrib.get("name", "")
+                        if nm:
+                            sheets.append(nm)
+    return sheets
+
+
+@router.post("/audit-pair")
+async def audit_starter_and_solved_pair(
+    exam_json: str = Form(...),
+    starter_file: UploadFile = File(...),
+    solved_file: UploadFile = File(...),
+    user=Depends(_require_author),
+):
+    """Verify practical exam invariant: starter file must score 0 pts, solved file must score full pts."""
+    import grader_bridge
+    try:
+        exam_obj = json.loads(exam_json)
+    except Exception as ex:
+        raise HTTPException(400, f"exam_json không hợp lệ: {ex}")
+
+    s_bytes = await starter_file.read()
+    a_bytes = await solved_file.read()
+    app_norm = str(exam_obj.get("app") or "excel").strip().lower()
+    ext = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}.get(app_norm, ".xlsx")
+
+    # Optional sheet existence validation for Excel starter workbook
+    ao = _ao()
+    ref_errors: list[dict[str, Any]] = []
+    if app_norm == "excel":
+        try:
+            sheets = _extract_xlsx_sheets(s_bytes)
+            ref_errors = [
+                e for e in ao.validate_practice_exam_strict(exam_obj, known_sheets=sheets)
+                if e.get("severity") != "warning"
+            ]
+        except zipfile.BadZipFile:
+            raise HTTPException(400, "File dữ liệu gốc không phải định dạng Office OOXML hợp lệ.")
+
+    starter_earned = 0.0
+    starter_max = 0.0
+    solved_earned = 0.0
+    solved_max = 0.0
+    task_reports: list[dict[str, Any]] = []
+    grader_unavailable = False
+
+    with tempfile.TemporaryDirectory() as td:
+        sp = Path(td) / f"starter{ext}"
+        ap = Path(td) / f"solved{ext}"
+        sp.write_bytes(s_bytes)
+        ap.write_bytes(a_bytes)
+
+        for proj in exam_obj.get("projects") or []:
+            for task in proj.get("tasks") or []:
+                tid = str(task.get("id") or "task")
+                checks = task.get("checks") or []
+                t_max = sum(float(c.get("points") or 1) for c in checks)
+                try:
+                    sr = grader_bridge.grade_task_workbook(sp, task)
+                    ar = grader_bridge.grade_task_workbook(ap, task)
+                    s_pts = float(sr.get("earnedPoints", 0))
+                    a_pts = float(ar.get("earnedPoints", 0))
+                    s_mx = float(sr.get("maxPoints", t_max)) or t_max
+                    a_mx = float(ar.get("maxPoints", t_max)) or t_max
+                except Exception as ex:
+                    grader_unavailable = True
+                    s_pts, a_pts, s_mx, a_mx = -1.0, -1.0, t_max, t_max
+                    task_reports.append({
+                        "taskId": tid,
+                        "error": str(ex),
+                        "starterPoints": None,
+                        "solvedPoints": None,
+                        "maxPoints": t_max,
+                        "ok": False,
+                    })
+                    continue
+
+                starter_earned += s_pts
+                starter_max += s_mx
+                solved_earned += a_pts
+                solved_max += a_mx
+                task_reports.append({
+                    "taskId": tid,
+                    "starterPoints": s_pts,
+                    "solvedPoints": a_pts,
+                    "maxPoints": a_mx,
+                    "ok": (s_pts == 0 and a_pts >= a_mx and a_mx > 0),
+                })
+
+    passed = (
+        not grader_unavailable
+        and not ref_errors
+        and starter_max > 0
+        and starter_earned == 0
+        and solved_earned >= solved_max
+    )
+    return {
+        "ok": passed,
+        "graderUnavailable": grader_unavailable,
+        "starterScore": starter_earned,
+        "starterMax": starter_max,
+        "solvedScore": solved_earned,
+        "solvedMax": solved_max,
+        "referenceErrors": ref_errors,
+        "tasks": task_reports,
+        "messageVi": (
+            "Đạt kiểm định: file gốc 0 điểm, file đáp án đủ điểm."
+            if passed
+            else (
+                "Chưa thể chạy bộ chấm CLI trên máy chủ để kiểm định file gốc/đáp án."
+                if grader_unavailable
+                else "Chặn xuất bản: file gốc phải 0 điểm và file đáp án phải đủ điểm (và không có lỗi tham chiếu)."
+            )
+        ),
+    }

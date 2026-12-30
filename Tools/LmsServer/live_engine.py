@@ -263,6 +263,83 @@ def _db() -> DbConn:
     return get_db()
 
 
+MAX_ACTIVE_ROOMS_PER_USER = int(os.environ.get("MAX_ACTIVE_ROOMS_PER_USER", "5"))
+ROOM_IDLE_TTL_HOURS = int(os.environ.get("ROOM_IDLE_TTL_HOURS", "6"))
+_NICK_BAD_WORDS = (
+    "dm", "đm", "dmm", "đmm", "vcl", "vl", "cc", "clm", "lon", "lồn", "buoi", "buồi",
+    "cac", "cặc", "dit", "địt", "du ma", "đụ má", "fuck", "shit", "bitch", "dick", "cunt",
+)
+
+
+def filter_nickname(raw: str) -> str:
+    """Strip control characters, cap length, and reject empty or profane nicknames."""
+    import re
+    import unicodedata
+    cleaned = "".join(
+        ch for ch in (raw or "")
+        if unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        raise HTTPException(400, "Vui lòng nhập nickname hợp lệ.")
+    if len(cleaned) > 32:
+        raise HTTPException(400, "Nickname tối đa 32 ký tự.")
+    tokens = set(re.findall(r"[a-zA-ZÀ-ỹ0-9]+", cleaned.lower()))
+    joined = cleaned.lower()
+    for bad in _NICK_BAD_WORDS:
+        if " " in bad:
+            if bad in joined:
+                raise HTTPException(400, "Nickname chứa từ ngữ không phù hợp.")
+        elif bad in tokens:
+            raise HTTPException(400, "Nickname chứa từ ngữ không phù hợp.")
+    return cleaned
+
+
+def _shuffle_room_questions(
+    questions: list[dict[str, Any]],
+    settings: dict[str, Any],
+    seed: str,
+) -> list[dict[str, Any]]:
+    """Optionally shuffle questions and/or MCQ options deterministically while remapping correctIndices."""
+    import copy
+    import random
+    out = copy.deepcopy(questions)
+    rng = random.Random(seed)
+    if settings.get("shuffleQuestions") and len(out) > 1:
+        rng.shuffle(out)
+    if settings.get("shuffleOptions"):
+        for q in out:
+            qt = str(q.get("qType") or "")
+            if qt not in ("mcq_single", "mcq_multi"):
+                continue
+            payload = q.get("payload") or {}
+            opts = list(payload.get("options") or [])
+            corr = set(int(x) for x in (payload.get("correctIndices") or []))
+            if len(opts) < 2:
+                continue
+            perm = list(range(len(opts)))
+            rng.shuffle(perm)
+            payload["options"] = [opts[i] for i in perm]
+            payload["correctIndices"] = sorted(
+                new_idx for new_idx, old_idx in enumerate(perm) if old_idx in corr
+            )
+            q["payload"] = payload
+    return out
+
+
+def _expire_stale_lobbies(db: DbConn) -> None:
+    """Mark idle lobby rooms older than ROOM_IDLE_TTL_HOURS as finished so PINs recycle safely."""
+    if ROOM_IDLE_TTL_HOURS <= 0:
+        return
+    cutoff = _now() - timedelta(hours=ROOM_IDLE_TTL_HOURS)
+    rows = db.fetchall("SELECT id, created_at FROM rooms WHERE status = 'lobby'")
+    for r in rows:
+        created = _parse_iso(str(r.get("created_at") or ""))
+        if created and created < cutoff:
+            db.execute("UPDATE rooms SET status='finished', ended_at=? WHERE id=?", (_now_iso(), r["id"]))
+    db.commit()
+
+
 def generate_unique_pin(db: DbConn) -> str:
     active = {r["pin"] for r in db.fetchall("SELECT pin FROM rooms WHERE status != 'finished'")}
     for _ in range(50):
@@ -382,12 +459,24 @@ def create_room(
     room_type: str = "",
 ) -> dict[str, Any]:
     db = _db()
+    _expire_stale_lobbies(db)
+    if host_user.get("role") != "admin" and MAX_ACTIVE_ROOMS_PER_USER > 0:
+        active_row = db.fetchone(
+            "SELECT COUNT(*) AS n FROM rooms WHERE host_id = ? AND status != 'finished'",
+            (host_user["id"],),
+        )
+        if int((active_row or {}).get("n") or 0) >= MAX_ACTIVE_ROOMS_PER_USER:
+            raise HTTPException(
+                429,
+                f"Bạn đã đạt giới hạn {MAX_ACTIVE_ROOMS_PER_USER} phòng đang mở. Hãy kết thúc phòng cũ trước khi tạo phòng mới.",
+            )
     questions = _load_questions_for_room(db, exam_set_id, inline_questions)
     resolved_type = _resolve_room_type(questions, room_type)
     es = db.fetchone("SELECT * FROM exam_sets WHERE id = ?", (exam_set_id,)) if exam_set_id else None
     room_title = title.strip() or (es["title"] if es else "Trận thi đấu MOS Excel")
     settings = resolve_room_settings(raw_settings)
     room_id = "rm_" + uuid.uuid4().hex[:10]
+    questions = _shuffle_room_questions(questions, settings, seed=room_id)
     pin = generate_unique_pin(db)
     workbook_key, workbook_hash = _build_room_workbook(questions, room_id)
     now = _now_iso()
@@ -478,6 +567,7 @@ def join_room_by_pin(
         raise HTTPException(400, "Mã PIN phải gồm đúng 6 chữ số")
 
     db = _db()
+    _expire_stale_lobbies(db)
     room = db.fetchone("SELECT * FROM rooms WHERE pin = ? AND status != 'finished' ORDER BY created_at DESC LIMIT 1", (clean_pin,))
     if not room:
         pin_limiter.record_failure(client_key)
@@ -499,11 +589,12 @@ def join_room_by_pin(
     if cur_count >= max_players:
         raise HTTPException(403, f"Phòng thi đã đầy ({cur_count}/{max_players} người chơi)")
 
-    nick = nickname.strip()
-    if not nick:
-        raise HTTPException(400, "Vui lòng nhập nickname")
+    nick = filter_nickname(nickname)
     if room["official_mode"] and (not student_name.strip() or not student_code.strip()):
         raise HTTPException(400, "Phòng thi chính thức yêu cầu nhập Họ tên và MSSV")
+    kicked_keys = set(settings.get("_kickedKeys") or [])
+    if f"nick:{nick.lower()}" in kicked_keys or (student_code.strip() and f"code:{student_code.strip().lower()}" in kicked_keys):
+        raise HTTPException(403, "Bạn đã bị chủ phòng mời ra khỏi phòng thi này.")
 
     # Prevent duplicate nickname in same room unless same student_code re-joining
     existing = db.fetchone(
@@ -756,6 +847,48 @@ def build_room_state(room_id: str, player_id: str = "", include_host_info: bool 
     }
     if include_host_info:
         state["hostId"] = room["host_id"]
+    return state
+
+
+async def kick_player(room_id: str, host_id: str, player_id: str, is_admin: bool = False) -> dict[str, Any]:
+    db = _db()
+    room = db.fetchone("SELECT * FROM rooms WHERE id = ?", (room_id,))
+    if not room:
+        raise HTTPException(404, "Không tìm thấy phòng")
+    if not is_admin and room["host_id"] != host_id:
+        raise HTTPException(403, "Chỉ chủ phòng mới có quyền mời người chơi ra khỏi phòng")
+    target = db.fetchone("SELECT * FROM room_players WHERE id = ? AND room_id = ?", (player_id, room_id))
+    if not target:
+        raise HTTPException(404, "Không tìm thấy người chơi trong phòng")
+    settings = json.loads(room["settings_json"] or "{}")
+    kicked = list(settings.get("_kickedKeys") or [])
+    nick_key = f"nick:{str(target.get('nickname') or '').strip().lower()}"
+    if nick_key and nick_key not in kicked:
+        kicked.append(nick_key)
+    sc = str(target.get("student_code") or "").strip().lower()
+    if sc and f"code:{sc}" not in kicked:
+        kicked.append(f"code:{sc}")
+    settings["_kickedKeys"] = kicked
+    db.execute("DELETE FROM room_answers WHERE room_id = ? AND player_id = ?", (room_id, player_id))
+    db.execute("DELETE FROM room_players WHERE id = ? AND room_id = ?", (player_id, room_id))
+    db.execute("UPDATE rooms SET settings_json = ? WHERE id = ?", (json.dumps(settings, ensure_ascii=False), room_id))
+    db.commit()
+    try:
+        log_room_audit(db, host_id, "kick_player", room_id, {"playerId": player_id, "nickname": target.get("nickname")})
+    except Exception:
+        pass
+    # Disconnect player WebSocket(s) if online
+    conns = list(hub.connections.get(room_id) or [])
+    for ws, role, pid in conns:
+        if role == "player" and pid == player_id:
+            hub.disconnect(room_id, ws)
+            try:
+                await ws.send_text(json.dumps({"event": "player_kicked", "data": {"playerId": player_id}}, ensure_ascii=False))
+                await ws.close(code=4403)
+            except Exception:
+                pass
+    state = build_room_state(room_id, include_host_info=True)
+    await hub.broadcast(room_id, "player_kicked", {"playerId": player_id, "players": state["players"], "playerCount": state["playerCount"]})
     return state
 
 

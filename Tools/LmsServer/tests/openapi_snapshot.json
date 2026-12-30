@@ -917,6 +917,42 @@
         }
       }
     },
+    "/api/authoring/audit-pair": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "multipart/form-data",
+          {
+            "$ref": "#/components/schemas/Body_audit_starter_and_solved_pair_api_authoring_audit_pair_post"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/catalog": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
     "/api/authoring/classification/confirm": {
       "post": {
         "params": [
@@ -1155,6 +1191,67 @@
         }
       }
     },
+    "/api/authoring/parse-outline": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ParseOutlineReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/prompt": {
+      "get": {
+        "params": [
+          [
+            "query",
+            "app",
+            false
+          ],
+          [
+            "query",
+            "kind",
+            false
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/samples": {
+      "get": {
+        "params": [],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ]
+        }
+      }
+    },
     "/api/authoring/seed-variant": {
       "post": {
         "params": [
@@ -1193,6 +1290,31 @@
           "application/json",
           {
             "$ref": "#/components/schemas/ValidateExamReq"
+          }
+        ],
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/authoring/validate-strict": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/ValidateStrictReq"
           }
         ],
         "responses": {
@@ -1782,6 +1904,36 @@
           ]
         ],
         "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
+    "/api/live/rooms/{room_id}/kick": {
+      "post": {
+        "params": [
+          [
+            "header",
+            "authorization",
+            false
+          ],
+          [
+            "path",
+            "room_id",
+            true
+          ]
+        ],
+        "request": [
+          "application/json",
+          {
+            "$ref": "#/components/schemas/KickPlayerIn"
+          }
+        ],
         "responses": {
           "200": [
             "application/json"
@@ -4406,6 +4558,19 @@
       ],
       "type": "object"
     },
+    "Body_audit_starter_and_solved_pair_api_authoring_audit_pair_post": {
+      "properties": [
+        "exam_json",
+        "solved_file",
+        "starter_file"
+      ],
+      "required": [
+        "exam_json",
+        "solved_file",
+        "starter_file"
+      ],
+      "type": "object"
+    },
     "Body_create_assignment_api_admin_assignments_post": {
       "properties": [
         "description",
@@ -4795,6 +4960,15 @@
       ],
       "type": "object"
     },
+    "KickPlayerIn": {
+      "properties": [
+        "playerId"
+      ],
+      "required": [
+        "playerId"
+      ],
+      "type": "object"
+    },
     "LinkLegacyIn": {
       "properties": [
         "studentCode",
@@ -4839,6 +5013,16 @@
       "required": [
         "role"
       ],
+      "type": "object"
+    },
+    "ParseOutlineReq": {
+      "properties": [
+        "kind",
+        "knownFiles",
+        "knownSheets",
+        "text"
+      ],
+      "required": [],
       "type": "object"
     },
     "ProfileSettingsReq": {
@@ -5134,6 +5318,18 @@
       "required": [
         "app"
       ],
+      "type": "object"
+    },
+    "ValidateStrictReq": {
+      "properties": [
+        "app",
+        "document",
+        "kind",
+        "knownFiles",
+        "knownSheets",
+        "title"
+      ],
+      "required": [],
       "type": "object"
     },
     "ValidationError": {

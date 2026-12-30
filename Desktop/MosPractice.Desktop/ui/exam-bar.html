@@ -84,6 +84,10 @@
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       min-width: 0; flex: 0 1 auto;
     }
+    .proj-title-compact {
+      display: none; font-weight: 700; font-size: 11.8px;
+      white-space: nowrap; flex-shrink: 0;
+    }
     .mode-pill {
       display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
       border-radius: 4px; background: rgba(255,255,255,0.18);
@@ -102,7 +106,11 @@
     }
     .btn-submit:hover { filter: brightness(0.95); }
 
-    /* Responsive cho màn hẹp hoặc 1366x768 @ 150% DPI (~736-910 CSS px): giữ 100% nút nhìn thấy */
+    /* Responsive cho màn hẹp hoặc 1366x768 @ 150% DPI (~736-1080 CSS px): rút gọn DA 1/3 · 0/4 & giữ 100% nút nhìn thấy */
+    @media (max-width: 1080px) {
+      .proj-title { display: none; }
+      .proj-title-compact { display: inline; }
+    }
     @media (max-width: 880px) {
       .top { padding: 0 5px; gap: 4px; }
       .top-right { gap: 3px; }
@@ -207,6 +215,8 @@
     .abtn.primary { background: var(--doc-accent); border-color: var(--doc-accent); color: #fff; }
     .abtn.primary:hover { filter: brightness(0.92); }
     .abtn.toggled { background: var(--doc-soft); border-color: var(--doc-accent); color: var(--doc-accent); }
+    .abtn:disabled, .abtn.dimmed { opacity: 0.42; cursor: not-allowed; }
+    .abtn:disabled:hover, .abtn.dimmed:hover { background: var(--bg); }
     .ico { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   </style>
 </head>
@@ -219,6 +229,7 @@
         </button>
         <span class="subj-letter" id="subjLetter">X</span>
         <span class="proj-title" id="projLbl">Excel MO-210 · Dự án 1/7</span>
+        <span class="proj-title-compact" id="projLblCompact">DA 1/7 · 0/5</span>
         <span class="mode-pill" id="modeLbl">Training</span>
       </div>
       <div class="clock" id="clockLbl">00:00:00</div>
@@ -349,6 +360,8 @@
 
       document.getElementById('subjLetter').textContent = app === 'word' ? 'W' : app === 'powerpoint' ? 'P' : 'X';
       document.getElementById('projLbl').textContent = s.projectLabel || '';
+      const compactLbl = document.getElementById('projLblCompact');
+      if (compactLbl) compactLbl.textContent = s.projectLabelCompact || s.projectLabel || '';
       document.getElementById('modeLbl').textContent = s.modeLabel || s.mode || '';
       document.getElementById('clockLbl').textContent = s.clockText || '00:00:00';
 
@@ -365,7 +378,8 @@
       document.getElementById('qText').innerHTML = s.isOverview ? (s.overviewHtml || '') : formatInline(s.questionText || '');
 
       const hintBox = document.getElementById('hintBox');
-      const hintOpen = !!s.hintOpen && !s.isOverview;
+      const hasHint = s.hasHint !== false && String(s.hintText || '').trim().length > 0 && !s.isOverview;
+      const hintOpen = !!s.hintOpen && hasHint;
       document.getElementById('hintContent').textContent = s.hintText || (isEn ? 'No hint available for this task.' : 'Chưa có gợi ý cho câu này.');
       hintBox.classList.toggle('show', hintOpen);
       if (hintOpen && !prevHintOpen) {
@@ -413,7 +427,12 @@
       document.getElementById('btnCheck').textContent = isEn ? 'Check' : 'Kiểm tra';
       const btnHint = document.getElementById('btnHint');
       btnHint.textContent = isEn ? 'Hint' : 'Gợi ý';
+      btnHint.disabled = !hasHint;
+      btnHint.classList.toggle('dimmed', !hasHint);
       btnHint.classList.toggle('toggled', hintOpen);
+      btnHint.title = hasHint
+        ? (isEn ? 'Show/hide hint for this task' : 'Hiện/ẩn gợi ý cho câu này')
+        : (isEn ? 'This task has no hint' : 'Câu này chưa có gợi ý');
       document.getElementById('btnSolution').textContent = isEn ? 'Solution' : 'Xem cách làm';
 
       document.getElementById('btnCheck').style.display = isTesting ? 'none' : 'inline-flex';

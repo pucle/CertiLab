@@ -20,6 +20,7 @@ const AddinPage = lazy(() => import('./pages/AddinPage').then((m) => ({ default:
 const ConnectionDiagnostics = lazy(() => import('./components/ConnectionDiagnostics').then((m) => ({ default: m.ConnectionDiagnostics })));
 const LiveHostPage = lazy(() => import('./pages/LiveHostPage').then((m) => ({ default: m.LiveHostPage })));
 const LivePlayPage = lazy(() => import('./pages/LivePlayPage').then((m) => ({ default: m.LivePlayPage })));
+const QuizModesPage = lazy(() => import('./pages/QuizModesPage').then((m) => ({ default: m.QuizModesPage })));
 const DesignSystemPage = lazy(() => import('./pages/DesignSystemPage').then((m) => ({ default: m.DesignSystemPage })));
 const SelfStudyPage = lazy(() => import('./pages/SelfStudyPage').then((m) => ({ default: m.SelfStudyPage })));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
@@ -42,7 +43,7 @@ function PageLoader() {
 }
 
 export type Tab =
-  | 'landing' | 'home' | 'live-play' | 'live-host' | 'design' | 'classes' | 'questions'
+  | 'landing' | 'home' | 'live-play' | 'live-host' | 'quiz-modes' | 'design' | 'classes' | 'questions'
   | 'exams' | 'reports' | 'student' | 'self-study' | 'onboarding' | 'profile' | 'login' | 'addin' | 'community' | 'authoring' | 'addin-pane'
   | 'app-login' | 'device' | 'attempt-report';
 
@@ -56,6 +57,7 @@ const TAB_SLUG: Record<Exclude<Tab, 'landing'>, string> = {
   'self-study': '/tu-ra-de',
   'live-play': '/thi-dau',
   'live-host': '/to-chuc-thi-dau',
+  'quiz-modes': '/che-do-quiz',
   addin: '/tai-add-in',
   profile: '/ho-so',
   login: '/dang-nhap',
@@ -80,6 +82,7 @@ const TAB_TITLE: Record<Tab, string> = {
   'self-study': 'Tự ra đề & Luyện tập — CertiLab',
   'live-play': 'Thi đấu Live — CertiLab',
   'live-host': 'Tổ chức thi đấu — CertiLab',
+  'quiz-modes': 'Chế độ Quiz Live — CertiLab',
   addin: 'Tải ứng dụng — CertiLab',
   profile: 'Hồ sơ cá nhân — CertiLab',
   login: 'Đăng nhập — CertiLab',
@@ -117,6 +120,7 @@ function tabFromPath(pathname: string, search: string, u: UserInfo | null): Tab 
     '/tu-ra-de': 'self-study', '/self-study': 'self-study',
     '/thi-dau': 'live-play', '/live': 'live-play',
     '/to-chuc-thi-dau': 'live-host', '/host': 'live-host', '/live-host': 'live-host',
+    '/che-do-quiz': 'quiz-modes', '/quiz-modes': 'quiz-modes',
     '/tai-add-in': 'addin', '/addin': 'addin',
     '/ho-so': 'profile', '/profile': 'profile',
     '/dang-nhap': 'login', '/login': 'login',
@@ -129,7 +133,7 @@ function tabFromPath(pathname: string, search: string, u: UserInfo | null): Tab 
   };
   const matched = slugMap[p];
   if (matched) {
-    const publicTabs: Tab[] = ['landing', 'live-play', 'addin', 'login', 'design', 'community', 'addin-pane', 'app-login', 'device'];
+    const publicTabs: Tab[] = ['landing', 'live-play', 'quiz-modes', 'addin', 'login', 'design', 'community', 'addin-pane', 'app-login', 'device'];
     if (!u && !publicTabs.includes(matched)) return 'login';
     if (u && matched === 'login') return u.role === 'student' ? 'student' : 'home';
     return matched;
@@ -628,6 +632,7 @@ export default function App() {
             />
           )}
           {tab === 'live-play' && <LivePlayPage compactPane={isPane360} />}
+          {tab === 'quiz-modes' && <QuizModesPage onNavigate={(t) => go(t)} />}
           {tab === 'live-host' && user && <LiveHostPage />}
           {tab === 'design' && <DesignSystemPage onBack={() => setTab('live-play')} />}
           {tab === 'community' && (

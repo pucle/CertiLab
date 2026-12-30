@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, UserInfo } from '../api/client';
 import { HelpTip } from '../components/HelpTutorial';
+import { StrictAuthoringPanel } from '../components/authoring/StrictAuthoringPanel';
 
 type SubjectApp = 'excel' | 'word' | 'powerpoint';
-type StudioTab = 'exams' | 'recorder' | 'compose' | 'analysis' | 'inbox';
+type StudioTab = 'strict' | 'exams' | 'recorder' | 'compose' | 'analysis' | 'inbox';
 
 interface SubjectConfig {
   app: SubjectApp;
@@ -69,7 +70,7 @@ const SUBJECT_CONFIGS: Record<SubjectApp, SubjectConfig> = {
 export function AuthoringStudioPage({ user }: { user: UserInfo }) {
   // Phase 5 Step 1: Mandatory Subject Picker before entering the subject-themed editor
   const [selectedApp, setSelectedApp] = useState<SubjectApp | null>(null);
-  const [tab, setTab] = useState<StudioTab>('exams');
+  const [tab, setTab] = useState<StudioTab>('strict');
   const [exams, setExams] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
   const [validationRes, setValidationRes] = useState<{ valid: boolean; errors: string[]; warnings: string[] } | null>(null);
@@ -384,6 +385,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
         {([
+          ['strict', 'Soạn đề chuẩn (Biểu mẫu / Dàn ý / Prompt)'],
           ['exams', `Quản lý đề ${cfg.examCode}`],
           ['recorder', `Ghi lời giải (${cfg.ext})`],
           ['compose', 'Ghép đề & Biến thể'],
@@ -414,6 +416,23 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
           {validationRes.errors.map((e, i) => <div key={i} style={{ color: '#C50F1F', marginTop: 4 }}>• {e}</div>)}
           {validationRes.warnings.map((w, i) => <div key={i} className="muted" style={{ marginTop: 4 }}>• Cảnh báo: {w}</div>)}
         </div>
+      )}
+
+      {tab === 'strict' && (
+        <StrictAuthoringPanel
+          app={selectedApp}
+          accentColor={cfg.color}
+          onConfirmedDocument={(k, doc) => {
+            if (k === 'practice' && doc) {
+              setComposedExam(doc);
+              setTitle(doc.title || title);
+              setTab('exams');
+              setMsg('Đã xác nhận logic chấm ("Máy hiểu như sau"). Bấm "Lưu phiên bản đề" để lưu.');
+            } else if (k === 'quiz' && doc) {
+              setMsg(`Đã xác nhận đề Quiz "${doc.title || ''}" (${(doc.questions || []).length} câu).`);
+            }
+          }}
+        />
       )}
 
       {tab === 'exams' && (
