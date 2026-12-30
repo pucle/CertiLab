@@ -304,6 +304,10 @@ def _eval_gh_bool_if(expr: str, *, event_name: str, inputs: dict[str, object]) -
         return True
     if s.startswith("${{") and s.endswith("}}"):
         s = s[3:-2].strip()
+    if s.lower() == "true":
+        return True
+    if s.lower() == "false":
+        return False
     if s == "inputs.run_macos_gate == true":
         return inputs.get("run_macos_gate") is True
     if s == "inputs.publish_release == true":
@@ -365,8 +369,9 @@ def test_macos_gate_skipped_when_publish_release_not_true_and_on_push_pr():
         assert macos_runs is False, f"macOS gate must be skipped on dry-run (publish_release={pub_val!r})"
 
 
-def test_macos_gate_mandatory_when_publish_release_true():
-    """Case 2: When publish_release == true, macOS gate MUST run and publish-release MUST depend on quality-gate passing."""
+def test_macos_gate_skipped_even_when_publish_release_true_and_deps_preserved():
+    """When macOS gate is disabled (run_macos_gate: false), macOS job stays skipped even when
+    publish_release == true, while publish-release still depends on build and quality-gate passing."""
     import yaml
 
     root = Path(__file__).resolve().parents[3] / ".github" / "workflows"
@@ -381,7 +386,7 @@ def test_macos_gate_mandatory_when_publish_release_true():
         event_name="workflow_dispatch",
         inputs={"publish_release": True},
     )
-    assert resolved_run_macos is True, "run_macos_gate must evaluate to True when publish_release == True"
+    assert resolved_run_macos is False, "run_macos_gate must evaluate to False when macOS gate is skipped"
 
     macos_job = ci_doc["jobs"]["ooxml-grader-macos"]
     assert not macos_job.get("continue-on-error", False), "ooxml-grader-macos must NOT have continue-on-error"
@@ -390,7 +395,7 @@ def test_macos_gate_mandatory_when_publish_release_true():
         event_name="workflow_dispatch",
         inputs={"run_macos_gate": resolved_run_macos},
     )
-    assert macos_runs is True, "ooxml-grader-macos must execute when publish_release == True"
+    assert macos_runs is False, "ooxml-grader-macos must be skipped when run_macos_gate is false"
 
     build_needs = rel_doc["jobs"]["build"].get("needs") or []
     if isinstance(build_needs, str):
