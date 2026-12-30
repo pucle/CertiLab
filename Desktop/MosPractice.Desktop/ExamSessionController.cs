@@ -119,7 +119,9 @@ internal static class ExamSessionController
         ISet<string> flaggedTasks,
         ISet<string> skippedTasks,
         ISet<string>? viewedTasks = null,
-        bool isSubmitting = false)
+        bool isSubmitting = false,
+        int fontPx = 13,
+        bool collapsed = false)
     {
         bool en = DesktopStrings.IsEnglish;
         var subj = SubjectTheme.GetSubject(appKind);
@@ -227,6 +229,8 @@ internal static class ExamSessionController
             isDone,
             isSkipped,
             isSubmitting,
+            fontPx,
+            collapsed,
             tabs
         };
     }

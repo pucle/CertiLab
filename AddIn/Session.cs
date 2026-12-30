@@ -83,13 +83,18 @@ public class Session
     static string DataDir => ExamLibrary.DataDir;
     static string SessionsDir => Path.Combine(DataDir, "sessions");
 
-    /// <summary>Thư mục chứa đề: cạnh file .xll, hoặc %LOCALAPPDATA%\ExcelPractice\Exams.</summary>
+    /// <summary>Thư mục chứa đề: cạnh file .xll, hoặc %LOCALAPPDATA%\CertiLab\Exams.</summary>
     public static string ExamsDir()
     {
-        var xllDir = Path.GetDirectoryName(ExcelDnaUtil.XllPath) ?? "";
+        string xllDir;
+        try { xllDir = Path.GetDirectoryName(GetXllPathCore()) ?? ""; }
+        catch { xllDir = AppContext.BaseDirectory; }
         var a = Path.Combine(xllDir, "Exams");
         return Directory.Exists(a) ? a : Path.Combine(DataDir, "Exams");
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static string GetXllPathCore() => ExcelDnaUtil.XllPath;
 
     // ------------------------------------------------------------------ khởi tạo
     public Session(string examJsonPath, bool testMode, bool assignment = false, StudentInfo? student = null)

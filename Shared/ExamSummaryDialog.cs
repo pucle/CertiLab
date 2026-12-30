@@ -500,6 +500,24 @@ internal sealed class ExamSummaryDialog : Form
         return _canvas.CountFullyVisibleTaskRows();
     }
 
+    public Panel CanvasControlForTest => _canvas;
+
+    public void ScrollToOffsetForTest(int scrollY)
+    {
+        _canvas.AutoScrollPosition = new Point(0, Math.Max(0, scrollY));
+        _canvas.Invalidate();
+        _canvas.Update();
+    }
+
+    public void ToggleProjectForTest(int projIdx) => ToggleProjectExpanded(projIdx);
+
+    /// <summary>
+    /// Vẽ trực tiếp vùng viewport hiện tại của SummaryListCanvas qua OnPaint thật (KHÔNG dùng DrawToBitmap)
+    /// và kiểm tra từng dòng đang hiển thị có pixel chữ thật hay bị trắng chữ như lỗi cuộn GDI/TextRenderer.
+    /// </summary>
+    public (int VisibleRows, int RowsWithTitleInk, int RowsWithBadgeInk) MeasureRenderedRowInkForTest() =>
+        _canvas.MeasureRenderedRowInkForTest();
+
     /// <summary>Hỗ trợ chụp ảnh kiểm thử giao diện ở mọi kích thước / DPI / ngôn ngữ.</summary>
     public void SaveProofScreenshot(string outputPath)
     {
@@ -568,6 +586,63 @@ internal sealed class ExamSummaryDialog : Form
             return count;
         }
 
+        public (int VisibleRows, int RowsWithTitleInk, int RowsWithBadgeInk) MeasureRenderedRowInkForTest()
+        {
+            int w = Math.Max(10, ClientSize.Width);
+            int h = Math.Max(10, ClientSize.Height);
+            using var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                using var pe = new PaintEventArgs(g, new Rectangle(0, 0, w, h));
+                OnPaint(pe);
+            }
+            return InspectBitmapRowInk(bmp);
+        }
+
+        public (int VisibleRows, int RowsWithTitleInk, int RowsWithBadgeInk) InspectBitmapRowInk(Bitmap bmp)
+        {
+            int ox = AutoScrollPosition.X;
+            int oy = AutoScrollPosition.Y;
+            int visible = 0, titleOk = 0, badgeOk = 0;
+            foreach (var r in _rows)
+            {
+                var vr = new Rectangle(r.Bounds.X + ox, r.Bounds.Y + oy, r.Bounds.Width, r.Bounds.Height);
+                if (vr.Top < 2 || vr.Bottom > bmp.Height - 2) continue;
+                visible++;
+
+                // Title region (avoid chevron at left & badges at right)
+                int tx1 = Math.Clamp(vr.Left + ScalePx(28, _scale), 0, bmp.Width - 2);
+                int tx2 = Math.Clamp(vr.Right - ScalePx(135, _scale), tx1 + 1, bmp.Width - 1);
+                int ty1 = Math.Clamp(vr.Top + 4, 0, bmp.Height - 2);
+                int ty2 = Math.Clamp(vr.Bottom - 4, ty1 + 1, bmp.Height - 1);
+
+                // Right-side status/progress badge region
+                int bx1 = Math.Clamp(vr.Right - ScalePx(95, _scale), 0, bmp.Width - 2);
+                int bx2 = Math.Clamp(vr.Right - ScalePx(10, _scale), bx1 + 1, bmp.Width - 1);
+
+                if (CountContrastPixels(bmp, tx1, ty1, tx2, ty2) >= 18) titleOk++;
+                if (CountContrastPixels(bmp, bx1, ty1, bx2, ty2) >= 12) badgeOk++;
+            }
+            return (visible, titleOk, badgeOk);
+        }
+
+        private static int CountContrastPixels(Bitmap bmp, int x1, int y1, int x2, int y2)
+        {
+            // Compare interior pixels against the row background sampled near top-left of the box
+            Color bg = bmp.GetPixel(x1, y1);
+            int ink = 0;
+            for (int y = y1; y <= y2; y++)
+            {
+                for (int x = x1; x <= x2; x++)
+                {
+                    var c = bmp.GetPixel(x, y);
+                    int diff = Math.Abs(c.R - bg.R) + Math.Abs(c.G - bg.G) + Math.Abs(c.B - bg.B);
+                    if (diff > 55) ink++;
+                }
+            }
+            return ink;
+        }
+
         protected override void OnResize(EventArgs eventargs)
         {
             base.OnResize(eventargs);
@@ -580,14 +655,36 @@ internal sealed class ExamSummaryDialog : Form
             Invalidate();
         }
 
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            if (!Focused && _owner.ContainsFocus)
+                Focus();
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
             Invalidate();
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_HSCROLL = 0x0114;
+            const int WM_VSCROLL = 0x0115;
+            const int WM_MOUSEWHEEL = 0x020A;
+            base.WndProc(ref m);
+            if (m.Msg == WM_VSCROLL || m.Msg == WM_HSCROLL || m.Msg == WM_MOUSEWHEEL)
+            {
+                // Force full double-buffered repaint after Win32 ScrollWindowEx so GDI TextRenderer
+                // never leaves partial stale strips during fast wheel or thumb-track scrolling.
+                Invalidate();
+            }
+        }
+
         public void RebuildLayout()
         {
+            int prevScrollY = -AutoScrollPosition.Y;
             _rows.Clear();
             int pad = ScalePx(8, _scale);
             int availW = Math.Max(ScalePx(220, _scale), ClientSize.Width - pad * 2);
@@ -619,7 +716,11 @@ internal sealed class ExamSummaryDialog : Form
                 y += gapProj;
             }
 
-            AutoScrollMinSize = new Size(0, y + pad);
+            int totalH = y + pad;
+            AutoScrollMinSize = new Size(0, totalH);
+            int maxScrollY = Math.Max(0, totalH - ClientSize.Height);
+            int clampedScrollY = Math.Clamp(prevScrollY, 0, maxScrollY);
+            AutoScrollPosition = new Point(0, clampedScrollY);
             _hoverIdx = -1;
             Invalidate();
         }
@@ -678,17 +779,24 @@ internal sealed class ExamSummaryDialog : Form
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(_owner._bg);
 
-            g.TranslateTransform(AutoScrollPosition.X, AutoScrollPosition.Y);
+            // IMPORTANT: Do NOT use g.TranslateTransform with Win32 GDI TextRenderer.DrawText!
+            // TextRenderer acquires a raw HDC via g.GetHdc() without GDI+ WorldTransform, causing
+            // GDI+ backgrounds to scroll while TextRenderer text stays at untranslated coordinates
+            // and gets painted over. Translate row rectangles explicitly into client coordinates.
+            int ox = AutoScrollPosition.X;
+            int oy = AutoScrollPosition.Y;
+            int viewH = ClientSize.Height;
 
             if (_rows.Count == 0)
             {
+                using var emptyFont = new Font("Segoe UI", 9f);
                 var emptyTxt = _owner._english
                     ? "No tasks match the selected filter."
                     : "Không có câu nào khớp với bộ lọc đang chọn.";
                 TextRenderer.DrawText(
                     g,
                     emptyTxt,
-                    new Font("Segoe UI", 9f),
+                    emptyFont,
                     new Rectangle(0, ScalePx(28, _scale), ClientSize.Width, ScalePx(36, _scale)),
                     _owner._muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -704,11 +812,15 @@ internal sealed class ExamSummaryDialog : Form
             for (int i = 0; i < _rows.Count; i++)
             {
                 var row = _rows[i];
+                var vr = new Rectangle(row.Bounds.X + ox, row.Bounds.Y + oy, row.Bounds.Width, row.Bounds.Height);
+                if (vr.Bottom < 0 || vr.Top > viewH)
+                    continue;
+
                 bool hover = i == _hoverIdx;
                 if (row.IsProjectHeader)
-                    DrawProjectHeader(g, row.Bounds, row.Project, hover, fontProj, fontBadge, borderPen);
+                    DrawProjectHeader(g, vr, row.Project, hover, fontProj, fontBadge, borderPen);
                 else if (row.Task != null)
-                    DrawTaskRow(g, row.Bounds, row.Task, hover, fontTaskNum, fontTask, fontBadge, borderPen);
+                    DrawTaskRow(g, vr, row.Task, hover, fontTaskNum, fontTask, fontBadge, borderPen);
             }
         }
 

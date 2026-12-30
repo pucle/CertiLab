@@ -120,12 +120,25 @@ static class PaneHost
 
     public static void SetHeight(int h)
     {
-        if (_pane != null) _pane.Height = h;
+        try { if (_pane != null) _pane.Height = h; } catch { }
+    }
+
+    public static void Hide()
+    {
+        try { if (_pane != null) _pane.Visible = false; } catch { }
     }
 
     public static void Toggle()
     {
-        if (_pane == null) Show(); else _pane.Visible = !_pane.Visible;
+        if (_pane == null) { Show(); return; }
+        try
+        {
+            _pane.Visible = !_pane.Visible;
+        }
+        catch
+        {
+            Show();
+        }
     }
 }
 /// <summary>Phím tắt toàn cục trong Excel (không cần đặt con trỏ vào khung đề).</summary>

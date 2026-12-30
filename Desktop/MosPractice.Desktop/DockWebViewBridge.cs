@@ -93,6 +93,18 @@ internal sealed class DockWebViewBridge : IDisposable
 
     public void StopSync() => _syncTimer.Stop();
 
+    internal Task<string> ExecuteScriptForTestAsync(string js) =>
+        _web?.CoreWebView2 != null ? _web.CoreWebView2.ExecuteScriptAsync(js) : Task.FromResult("");
+
+    internal async Task CapturePreviewForTestAsync(string outputPath)
+    {
+        if (_web?.CoreWebView2 == null) return;
+        var dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        await using var fs = File.Create(outputPath);
+        await _web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, fs);
+    }
+
     private void DisposeWeb(Control? container)
     {
         try

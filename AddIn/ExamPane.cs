@@ -73,11 +73,13 @@ public class ExamPane : UserControl, IExamPane
         Text = ""
     };
     readonly ToolTip _tip = new() { InitialDelay = 350 };
-    readonly Button _helpGuideBtn, _fontBtn, _themeBtn, _compactBtn, _langBtn;
+    readonly Button _helpGuideBtn, _fontBtn, _themeBtn, _compactBtn, _langBtn, _closeDockBtn;
     readonly Button _summaryBtn, _restartBtn, _saveBtn, _gradeBtn;
+    string _taskHelpKey = "";
+    string _taskHelpAppendix = "";
 
-    // Hàng tab bài thi
-    readonly Panel _tabsHost = new() { Dock = DockStyle.Top, Height = 42, BackColor = Bg };
+    // Hàng tab bài thi (hỗ trợ cuộn ngang khi đề có nhiều câu hoặc DPI 150%)
+    readonly Panel _tabsHost = new() { Dock = DockStyle.Top, Height = 42, BackColor = Bg, AutoScroll = true };
     readonly FlowLayoutPanel _tabs = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Bg };
 
     // Thanh điều hướng project (màn Summary)
@@ -166,7 +168,7 @@ public class ExamPane : UserControl, IExamPane
         ForeColor = Ink;
         Font = new Font("Segoe UI", 9.5f);
 
-        // ----- Khởi tạo các nút thanh trên cùng (chỉ dùng chữ sạch sẽ, bỏ toàn bộ icon vẽ tay) -----
+        // ----- Khởi tạo các nút thanh trên cùng (chống cắt nút khi cửa sổ hẹp / DPI 150%) -----
         _langBtn = HeaderPill(Loc.English ? "EN -> VI" : "VI -> EN", ToggleLanguage);
         _fontBtn = HeaderPill($"{L.P("Cỡ chữ", "Text")}: {FontSizeLabel()}", CycleFont);
         _themeBtn = HeaderPill($"{L.P("Giao diện", "Theme")}: {Theme.ModeLabel(Theme.Mode)}", () =>
@@ -175,8 +177,9 @@ public class ExamPane : UserControl, IExamPane
             Theme.Cycle();
             RunLater(() => PaneHost.Show());
         });
-        _compactBtn = HeaderPill(_compactMode ? L.P("Mở rộng", "Expand") : L.P("Thu gọn", "Compact"), ToggleCompact);
+        _compactBtn = HeaderPill(_compactMode ? L.P("▴ Mở rộng", "▴ Expand") : L.P("▾ Thu gọn", "▾ Compact"), ToggleCompact);
         _helpGuideBtn = HeaderPill(L.P("Hướng dẫn", "Guide"), ShowInstructions);
+        _closeDockBtn = HeaderPill("✕", CloseDockKeepSession);
 
         _summaryBtn = HeaderPill(L.P("Tổng quan", "Summary"), ShowSummary);
         _restartBtn = HeaderPill(L.P("Làm lại", "Restart"), RestartProject);
@@ -188,40 +191,52 @@ public class ExamPane : UserControl, IExamPane
         _tip.SetToolTip(_themeBtn, L.T("Đổi màu giao diện (Tự động / Sáng / Tối / Xanh)"));
         _tip.SetToolTip(_compactBtn, L.P("Thu gọn / mở rộng khung đề (Ctrl+Shift+M)", "Compact / expand the panel (Ctrl+Shift+M)"));
         _tip.SetToolTip(_helpGuideBtn, L.T("Hướng dẫn sử dụng"));
+        _tip.SetToolTip(_closeDockBtn, L.P("Đóng khung đề (tự lưu bài đang làm; mở lại bằng nút 'Hiện/ẩn khung đề' trên tab Practice)", "Close exam dock (saves progress; reopen via 'Hiện/ẩn khung đề' on the Practice Ribbon tab)"));
 
-        var leftFlow = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            WrapContents = false,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.LeftToRight,
-            BackColor = HeaderBg,
-            Padding = new Padding(6, 4, 0, 0)
-        };
-        leftFlow.Controls.AddRange(new Control[] { _brandLabel, _projLabel, _langBtn, _fontBtn, _themeBtn, _compactBtn, _helpGuideBtn });
+        _projLabel.AutoEllipsis = true;
+        _timer.Dock = DockStyle.None;
+        _timer.AutoSize = true;
+        _timer.Margin = new Padding(4, 9, 8, 0);
 
+        // Neo cụm nút thao tác chính + Cỡ chữ + Thu gọn + Đóng (✕) sang phải để KHÔNG BAO GIỜ bị đẩy khuất ở cửa sổ hẹp hoặc DPI 150%
         var rightFlow = new FlowLayoutPanel
         {
             AutoSize = true,
             WrapContents = false,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Right,
             FlowDirection = FlowDirection.LeftToRight,
             BackColor = HeaderBg,
-            Padding = new Padding(0, 4, 8, 0)
+            Padding = new Padding(0, 4, 6, 0)
         };
-        rightFlow.Controls.AddRange(new Control[] { _summaryBtn, _restartBtn, _saveBtn, _gradeBtn });
+        rightFlow.Controls.AddRange(new Control[] { _timer, _summaryBtn, _restartBtn, _saveBtn, _gradeBtn, _fontBtn, _compactBtn, _closeDockBtn });
 
-        var barLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = HeaderBg };
-        barLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        barLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        barLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        barLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        barLayout.Controls.Add(leftFlow, 0, 0);
-        barLayout.Controls.Add(_timer, 1, 0);
-        barLayout.Controls.Add(rightFlow, 2, 0);
-        _bar.Controls.Add(barLayout);
+        var leftToolsFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            WrapContents = false,
+            Dock = DockStyle.Right,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = HeaderBg,
+            Padding = new Padding(0, 4, 4, 0)
+        };
+        leftToolsFlow.Controls.AddRange(new Control[] { _langBtn, _themeBtn, _helpGuideBtn });
 
-        // ----- Hàng tab -----
+        var leftFill = new Panel { Dock = DockStyle.Fill, BackColor = HeaderBg, Padding = new Padding(6, 0, 0, 0) };
+        _brandLabel.Dock = DockStyle.Fill;
+        _brandLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _brandLabel.AutoSize = false;
+        _projLabel.Dock = DockStyle.Fill;
+        _projLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _projLabel.AutoSize = false;
+        leftFill.Controls.Add(_projLabel);
+        leftFill.Controls.Add(_brandLabel);
+        leftFill.Controls.Add(leftToolsFlow);
+
+        _bar.Controls.Add(leftFill);
+        _bar.Controls.Add(rightFlow);
+        _bar.Resize += (s, e) => SyncBarResponsiveLabels();
+
+        // ----- Hàng tab (căn giữa khi ngắn, tự bật cuộn ngang khi đề có nhiều câu) -----
         _tabsHost.Controls.Add(_tabs);
         CenterIn(_tabsHost, _tabs, 6);
 
@@ -250,7 +265,7 @@ public class ExamPane : UserControl, IExamPane
         _tip.SetToolTip(_gradeBtn, L.T("Chấm điểm project hiện tại"));
         _tip.SetToolTip(_completeBtn, L.P("Đánh dấu câu đã làm xong (hiện dấu ✓ trên tab)", "Mark the task as done (shows ✓ on its tab)"));
         _tip.SetToolTip(_reviewBtn, L.P("Đánh dấu câu cần xem lại (hiện dấu ⚑ trên tab)", "Flag the task for review (shows ⚑ on its tab)"));
-        _tip.SetToolTip(_helpBtn, L.T("Gợi ý, lời giải và kiểm tra task (chỉ ở chế độ Practice)"));
+        _tip.SetToolTip(_helpBtn, L.T("Gợi ý, lời giải và kiểm tra câu (chỉ ở chế độ Practice)"));
         _tip.SetToolTip(_projBtn, L.T("Sang project kế tiếp (ở project cuối: kết thúc bài thi)"));
         _btnRow.Controls.Add(_btnFlow);
         CenterIn(_btnRow, _btnFlow, 8);
@@ -260,6 +275,8 @@ public class ExamPane : UserControl, IExamPane
         _helpMenu.Items.Add(L.P("Lời giải đầy đủ (mức 3)", "Full solution (level 3)"), null, (s, e) => ShowSolution());
         _helpMenu.Items.Add(L.P("Minh họa (ảnh / GIF)", "Show me how (pictures / GIF)"), null, (s, e) => ShowMeHow());
         _helpMenu.Items.Add(L.P("Kiểm tra câu này", "Check this task"), null, (s, e) => CheckTask());
+        _helpMenu.Items.Add(new ToolStripSeparator());
+        _helpMenu.Items.Add(L.P("Ẩn gợi ý / lời giải đang mở", "Hide open hint / solution"), null, (s, e) => ClearTaskHelpAppendix());
 
         // ----- Màn hình chính LMS (có thể cuộn dọc mượt mà) -----
         _startBtn = PrimaryBtn(L.T("Bắt đầu bài thi"), Start);
@@ -818,24 +835,60 @@ public class ExamPane : UserControl, IExamPane
         });
 
     // ---------- Hiển thị ----------
+    void SyncBarResponsiveLabels()
+    {
+        bool narrow = _bar.ClientSize.Width > 0 && _bar.ClientSize.Width < 1080;
+        bool ultraNarrow = _bar.ClientSize.Width > 0 && _bar.ClientSize.Width < 780;
+        _fontBtn.Text = narrow ? $"AA:{FontSizeLabel()}" : $"{L.P("Cỡ chữ", "Text")}: {FontSizeLabel()}";
+        _compactBtn.Text = _compactMode
+            ? (narrow ? L.P("▴ Mở", "▴") : L.P("▴ Mở rộng", "▴ Expand"))
+            : (narrow ? "▾" : L.P("▾ Thu gọn", "▾ Compact"));
+        _themeBtn.Text = narrow ? L.P("Giao diện", "Theme") : $"{L.P("Giao diện", "Theme")}: {Theme.ModeLabel(Theme.Mode)}";
+        _helpGuideBtn.Text = narrow ? "?" : L.P("Hướng dẫn", "Guide");
+        _langBtn.Text = narrow ? (Loc.English ? "VI" : "EN") : (Loc.English ? "EN -> VI" : "VI -> EN");
+        _themeBtn.Visible = !ultraNarrow;
+        _helpGuideBtn.Visible = !ultraNarrow;
+    }
+
+    void CloseDockKeepSession()
+    {
+        try
+        {
+            _s?.SaveState();
+            _s?.Autosave();
+        }
+        catch { }
+        PaneHost.Hide();
+    }
+
+    void ClearTaskHelpAppendix()
+    {
+        _taskHelpKey = "";
+        _taskHelpAppendix = "";
+        if (_s != null) Render();
+    }
+
     void Render()
     {
         bool active = _s != null;
-        _startPanel.Visible = !active && _report == null;
-        _reportRow.Visible = !active && _report != null;
-        _textHost.Visible = active || _report != null;
-        _tabsHost.Visible = active;
+        _startPanel.Visible = !active && _report == null && !_compactMode;
+        _reportRow.Visible = !active && _report != null && !_compactMode;
+        _textHost.Visible = !_compactMode && (active || _report != null);
+        _tabsHost.Visible = active && !_compactMode;
         _btnRow.Visible = active && !_compactMode;
-        _summaryNav.Visible = active && _mode == Mode.Summary;
+        _summaryNav.Visible = active && !_compactMode && _mode == Mode.Summary;
         _brandLabel.Visible = !active;
         _projLabel.Visible = active;
         _timer.Visible = active;
-        _compactBtn.Visible = active;
+        _compactBtn.Visible = true;
         foreach (var b in new[] { _summaryBtn, _restartBtn, _saveBtn, _gradeBtn }) b.Visible = active;
         _startBtn.Enabled = _examList.Items.Count > 0;
+        SyncBarResponsiveLabels();
 
         if (_s == null)
         {
+            _taskHelpKey = "";
+            _taskHelpAppendix = "";
             _projLabel.Text = "";
             if (_report != null) SetText(_report);
             else UpdateResumeBanner();
@@ -843,7 +896,10 @@ public class ExamPane : UserControl, IExamPane
         }
 
         var progSummary = BuildCurrentProgressSummary();
-        _projLabel.Text = $"Project {_s.ProjectIndex + 1} / {_s.Exam.Projects.Count}   ·   {ExamProgressTracker.FormatHeaderProgressLabel(progSummary, Loc.English)}";
+        bool narrow = _bar.ClientSize.Width > 0 && _bar.ClientSize.Width < 1080;
+        _projLabel.Text = narrow
+            ? $"P{_s.ProjectIndex + 1}/{_s.Exam.Projects.Count} · {progSummary.Projects[_s.ProjectIndex].CompletedTasks}/{progSummary.Projects[_s.ProjectIndex].TotalTasks}"
+            : $"Project {_s.ProjectIndex + 1} / {_s.Exam.Projects.Count}   ·   {ExamProgressTracker.FormatHeaderProgressLabel(progSummary, Loc.English)}";
         _summaryBtn.Text = $"{L.P("Tổng quan", "Summary")} ({progSummary.CompletedTasks}/{progSummary.TotalTasks})";
         RebuildTabs();
         if (_mode == Mode.Summary) RebuildSummaryNav();
@@ -860,6 +916,12 @@ public class ExamPane : UserControl, IExamPane
 
         var task = _s.CurrentTask;
         var curKey = _s.CurrentTaskKey;
+        if (_mode != Mode.Task || !string.Equals(_taskHelpKey, curKey, StringComparison.Ordinal))
+        {
+            _taskHelpKey = "";
+            _taskHelpAppendix = "";
+        }
+
         _completeBtn.Text = task != null && !string.IsNullOrEmpty(curKey) && _s.Completed.Contains(curKey)
             ? L.P("✓ Đã xong", "✓ Completed")
             : L.P("Đánh dấu xong", "Mark Completed");
@@ -870,7 +932,12 @@ public class ExamPane : UserControl, IExamPane
         switch (_mode)
         {
             case Mode.Overview: SetText(OverviewText()); break;
-            case Mode.Task: SetText(task?.TextL() ?? ""); break;
+            case Mode.Task:
+                var body = task?.TextL() ?? "";
+                if (!string.IsNullOrEmpty(_taskHelpAppendix) && string.Equals(_taskHelpKey, curKey, StringComparison.Ordinal))
+                    body += _taskHelpAppendix;
+                SetText(body);
+                break;
             case Mode.Summary: SetText(SummaryText()); break;
             case Mode.Result: SetText(_resultText); break;
         }
@@ -1239,8 +1306,17 @@ public class ExamPane : UserControl, IExamPane
         else
             text = hints is { Count: > 1 } ? hints[1] : FirstStep(task.SolutionL());
         if (string.IsNullOrWhiteSpace(text)) text = L.T("Không có gợi ý cho mục này.");
+        var appendix = "\n\n**" + L.P($"Gợi ý mức {level}", $"Hint level {level}") + "**\n" + text;
+        if (string.Equals(_taskHelpKey, _s.CurrentTaskKey, StringComparison.Ordinal) &&
+            string.Equals(_taskHelpAppendix, appendix, StringComparison.Ordinal))
+        {
+            ClearTaskHelpAppendix();
+            return;
+        }
         _s.UseHint(task.Id);
-        SetText(task.TextL() + "\n\n**" + L.P($"Gợi ý mức {level}", $"Hint level {level}") + "**\n" + text);
+        _taskHelpKey = _s.CurrentTaskKey;
+        _taskHelpAppendix = appendix;
+        Render();
     }
 
     void ShowSolution()
@@ -1253,8 +1329,17 @@ public class ExamPane : UserControl, IExamPane
             return;
         }
         var sol = string.IsNullOrWhiteSpace(task.SolutionL()) ? L.T("Chưa có lời giải cho câu này.") : task.SolutionL();
+        var appendix = "\n\n**" + L.P("Lời giải", "Solution") + "**\n" + sol;
+        if (string.Equals(_taskHelpKey, _s.CurrentTaskKey, StringComparison.Ordinal) &&
+            string.Equals(_taskHelpAppendix, appendix, StringComparison.Ordinal))
+        {
+            ClearTaskHelpAppendix();
+            return;
+        }
         _s.UseHint(task.Id);
-        SetText(task.TextL() + "\n\n**Solution**\n" + sol);
+        _taskHelpKey = _s.CurrentTaskKey;
+        _taskHelpAppendix = appendix;
+        Render();
     }
 
     void ShowMeHow()
@@ -1374,8 +1459,8 @@ public class ExamPane : UserControl, IExamPane
     void ToggleCompact()
     {
         _compactMode = !_compactMode;
-        PaneHost.SetHeight(_compactMode ? 170 : 300);
-        _compactBtn.Text = _compactMode ? L.P("Mở rộng", "Expand") : L.P("Thu gọn", "Compact");
+        PaneHost.SetHeight(_compactMode ? 84 : 290);
+        SyncBarResponsiveLabels();
         Render();
     }
 
@@ -1419,7 +1504,7 @@ public class ExamPane : UserControl, IExamPane
     void CycleFont()
     {
         _fontIndex = (_fontIndex + 1) % FontSizes.Length;
-        _fontBtn.Text = $"{L.P("Cỡ chữ", "Text")}: {FontSizeLabel()}";
+        SyncBarResponsiveLabels();
         ApplyFont();
         if (_s != null || _report != null) Render();
     }
@@ -1436,20 +1521,22 @@ public class ExamPane : UserControl, IExamPane
         {
             var r = _s.GradeCurrentTask();
             var sb = new StringBuilder();
-            sb.AppendLine(_s.CurrentTask.TextL());
             sb.AppendLine();
-            if (r.FullyCorrect) sb.AppendLine(L.P("Đạt - câu này đã hoàn thành.", "Correct - this task is complete."));
+            sb.AppendLine();
+            if (r.FullyCorrect) sb.Append("**" + L.P("✓ Đạt - câu này đã hoàn thành.", "✓ Correct - this task is complete.") + "**");
             else
             {
-                sb.AppendLine(L.P($"Chưa đạt - đáp ứng {r.Checks.Count(c => c.Passed)}/{r.Checks.Count} tiêu chí:",
-                                  $"Not yet - {r.Checks.Count(c => c.Passed)} of {r.Checks.Count} requirements met:"));
+                sb.AppendLine("**" + L.P($"Chưa đạt - đáp ứng {r.Checks.Count(c => c.Passed)}/{r.Checks.Count} tiêu chí:",
+                                  $"Not yet - {r.Checks.Count(c => c.Passed)} of {r.Checks.Count} requirements met:") + "**");
                 foreach (var c in r.Checks.Where(c => !c.Passed))
                 {
                     var hint = c.Def.Hint != null ? $"  ({L.P("Gợi ý", "Hint")}: {c.Def.Hint})" : "";
                     sb.AppendLine($"  - {c.Message}{hint}");
                 }
             }
-            SetText(sb.ToString());
+            _taskHelpKey = _s.CurrentTaskKey;
+            _taskHelpAppendix = sb.ToString().TrimEnd();
+            Render();
         }
         catch (Exception ex) { ShowError(ex, L.T("lỗi khi kiểm tra")); }
     }

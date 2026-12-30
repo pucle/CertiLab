@@ -135,7 +135,11 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     private Button _btnUpdate = null!;
     private Button _btnCollapse = null!;
     private Button _btnMenu = null!;
+    private Button _btnCloseDock = null!;
     private ContextMenuStrip _moreMenu = null!;
+    private Form? _restorePill;
+    private string _dockModeBeforeHide = "float";
+    private int _webFontPx = 13;
 
     // Content controls
     private Label _lblObjective = null!;
@@ -279,6 +283,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
         EmergencyReleaseDock();
         _dockBridge.Dispose();
+        if (_restorePill != null) { try { _restorePill.Close(); _restorePill.Dispose(); } catch { } _restorePill = null; }
         if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
         _office.Dispose();
     }
@@ -296,7 +301,9 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     public object BuildDockStatePayload() => ExamSessionController.BuildDockStatePayload(
         _appKind, _isDark, _mode, _lblClock.Text, _lblInlineFeedback.Text, _hintOpen,
         _exam, _projIdx, _activeTab, _doneTasks, _flaggedTasks, _skippedTasks, _viewedTasks,
-        isSubmitting: Volatile.Read(ref _finalSubmitInFlight) != 0);
+        isSubmitting: Volatile.Read(ref _finalSubmitInFlight) != 0,
+        fontPx: _webFontPx,
+        collapsed: _collapsed);
 
     private void PushDockStateToWebView() => _dockBridge.PushState();
 
@@ -305,6 +312,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         switch (act)
         {
             case "home":
+                SaveSessionProgress(includeWorkBackup: true);
+                TryAutoSnapshot("home");
                 ReturnToHomeRequested = true;
                 Close();
                 break;
@@ -365,6 +374,44 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
                     MoveTask(1);
                     PushDockStateToWebView();
                 }
+                break;
+            case "toggleHint":
+                if (_mode != "testing" && _activeTab > 0)
+                {
+                    _hintOpen = !_hintOpen;
+                    RefreshContent();
+                    PushDockStateToWebView();
+                }
+                break;
+            case "closeHint":
+                _hintOpen = false;
+                RefreshContent();
+                PushDockStateToWebView();
+                break;
+            case "fontDelta":
+                int d = r.TryGetProperty("delta", out var dEl) ? dEl.GetInt32() : 0;
+                if (d == 0)
+                {
+                    _webFontPx = 13;
+                    _contentFontPt = 10.5f * (_dpiScale > 1.2f ? 1.15f : 1.0f);
+                    RefreshContent();
+                }
+                else
+                {
+                    _webFontPx = Math.Clamp(_webFontPx + d, 11, 18);
+                    AdjustFont(d > 0 ? 1f : -1f);
+                }
+                PushDockStateToWebView();
+                break;
+            case "toggleCollapse":
+                ToggleCollapse();
+                PushDockStateToWebView();
+                break;
+            case "closeDock":
+                CloseDockSafely();
+                break;
+            case "openMoreMenu":
+                OpenUnifiedMoreMenu();
                 break;
             case "check":
                 GradeCurrentTask();
@@ -609,8 +656,10 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _btnSubmitProject.Font = new Font("Segoe UI", 8.3f, FontStyle.Bold);
         _btnCollapse = MakeHeaderBtn("▾", S(26), (_, _) => ToggleCollapse());
         _tip.SetToolTip(_btnCollapse, "Thu gọn / Mở rộng thanh thi (Alt+M)");
-        _btnMenu = MakeHeaderBtn("⋯", S(26), (_, _) => _moreMenu.Show(_btnMenu, new Point(0, _btnMenu.Height)));
-        _tip.SetToolTip(_btnMenu, "Tùy chọn nâng cao (Giới thiệu & Chẩn đoán, Thoát)");
+        _btnMenu = MakeHeaderBtn("⋯", S(26), (_, _) => OpenUnifiedMoreMenu());
+        _tip.SetToolTip(_btnMenu, "Tùy chọn nâng cao (Cỡ chữ, Đổi đề, Bài của tôi, Giao diện, Chẩn đoán)");
+        _btnCloseDock = MakeHeaderBtn("✕", S(26), (_, _) => CloseDockSafely());
+        _tip.SetToolTip(_btnCloseDock, "Đóng / ẩn khung đề (tự lưu tiến độ, mở lại ngay từ nút nổi CertiLab hoặc khay hệ thống)");
 
         _moreMenu = new ContextMenuStrip();
         _moreMenu.Items.Add("Giới thiệu & Chẩn đoán...", null, (_, _) => OpenAboutDiagnostics());
@@ -622,7 +671,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         titleRight.Controls.AddRange(new Control[]
         {
             _btnMyItems, _btnChangeExam, _btnUpdate, _btnThemeToggle, _btnResetScreenBar,
-            _btnSettings, _btnHelp, _btnAccount, _btnSummaryBar, _btnResetProject, _btnSubmitProject, _btnCollapse, _btnMenu
+            _btnSettings, _btnHelp, _btnAccount, _btnSummaryBar, _btnResetProject, _btnSubmitProject, _btnCollapse, _btnMenu, _btnCloseDock
         });
         _titleBar.Controls.Add(titleRight);
         _titleBar.Controls.Add(titleLeft);
@@ -878,7 +927,8 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
             return;
         }
 
-        int targetH = _collapsed ? S(38) : _expandedHeight;
+        float effScale = Math.Max(_dpiScale, DeviceDpi > 0 ? DeviceDpi / 96f : 1f);
+        int targetH = _collapsed ? Math.Clamp((int)Math.Round(36 * effScale), 36, 64) : _expandedHeight;
         if (!_dockBridge.IsActive)
         {
             _tabBar.Visible = !_collapsed;
@@ -890,6 +940,186 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         DockWindowController.ApplyPosition(this, _appBar, _dockMethod, _simViewport, targetH, _collapsed, reason);
 
         _lblBodyText.MaximumSize = new Size(Math.Max(400, Width - 36), 0);
+        try
+        {
+            if (!SuppressOfficeLaunchForSelfTest && _office.IsOpen)
+            {
+                var (_, _, cleanWa, _, _) = AppBarHelper.ComputeTargetBottomRect(Handle, targetH, _collapsed);
+                _office.RefitOfficeAboveBottomBar(_simViewport, _dockMethod == "appbar" ? 0 : targetH, cleanWa.ToRectangle());
+            }
+        }
+        catch { }
+    }
+
+    public void CloseDockSafely()
+    {
+        SaveSessionProgress(includeWorkBackup: true);
+        TryAutoSnapshot("close_dock");
+        if (_dockMethod != "off")
+            _dockModeBeforeHide = _dockMethod;
+        SetDockMode("off");
+        try
+        {
+            if (!SuppressOfficeLaunchForSelfTest && _office.IsOpen)
+                _office.RefitOfficeAboveBottomBar(_simViewport, 0);
+        }
+        catch { }
+        if (!_simViewport.HasValue && !_closingOrDisposed)
+            ShowRestorePill();
+    }
+
+    public void ReopenDockFromHidden()
+    {
+        HideRestorePill();
+        var restoreMode = string.IsNullOrWhiteSpace(_dockModeBeforeHide) || _dockModeBeforeHide == "off" ? "float" : _dockModeBeforeHide;
+        SetDockMode(restoreMode);
+        PushDockStateToWebView();
+    }
+
+    private void ShowRestorePill()
+    {
+        try
+        {
+            HideRestorePill();
+            bool en = DesktopStrings.IsEnglish;
+            var tok = SubjectTheme.GetTokens(_appKind, _isDark);
+            var pill = new Form
+            {
+                Text = "CertiLab",
+                FormBorderStyle = FormBorderStyle.None,
+                ShowInTaskbar = false,
+                TopMost = true,
+                StartPosition = FormStartPosition.Manual,
+                BackColor = tok.Accent,
+                Padding = new Padding(2)
+            };
+            float sc = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+            int h = (int)Math.Round(34 * sc);
+            var flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                WrapContents = false,
+                BackColor = tok.Accent,
+                Padding = new Padding((int)Math.Round(4 * sc), (int)Math.Round(3 * sc), (int)Math.Round(4 * sc), (int)Math.Round(3 * sc))
+            };
+            var btnShow = new Button
+            {
+                Text = en ? "▴ Show CertiLab Dock" : "▴ Mở lại khung đề CertiLab",
+                AutoSize = true,
+                Height = (int)Math.Round(26 * sc),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = tok.Accent,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, (int)Math.Round(4 * sc), 0)
+            };
+            btnShow.FlatAppearance.BorderSize = 0;
+            btnShow.Click += (_, _) => ReopenDockFromHidden();
+
+            var btnHome = new Button
+            {
+                Text = "🏠",
+                Width = (int)Math.Round(28 * sc),
+                Height = (int)Math.Round(26 * sc),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(48, 255, 255, 255),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0)
+            };
+            btnHome.FlatAppearance.BorderSize = 0;
+            _tip.SetToolTip(btnHome, en ? "Return to CertiLab Home (progress saved)" : "Về trang chủ CertiLab (đã lưu bài làm)");
+            btnHome.Click += (_, _) =>
+            {
+                HideRestorePill();
+                SaveSessionProgress(includeWorkBackup: true);
+                TryAutoSnapshot("home");
+                ReturnToHomeRequested = true;
+                Close();
+            };
+
+            flow.Controls.Add(btnShow);
+            flow.Controls.Add(btnHome);
+            pill.Controls.Add(flow);
+            pill.CreateControl();
+            int w = Math.Max((int)Math.Round(215 * sc), flow.PreferredSize.Width + (int)Math.Round(8 * sc));
+            pill.Size = new Size(w, h);
+            var wa = Screen.FromControl(this).WorkingArea;
+            pill.Location = new Point(Math.Max(wa.Left + 8, wa.Right - w - 16), Math.Max(wa.Top + 8, wa.Bottom - h - 12));
+            _restorePill = pill;
+            pill.Show();
+        }
+        catch { }
+    }
+
+    private void HideRestorePill()
+    {
+        if (_restorePill == null) return;
+        try { _restorePill.Close(); _restorePill.Dispose(); } catch { }
+        _restorePill = null;
+    }
+
+    private void OpenUnifiedMoreMenu()
+    {
+        bool en = DesktopStrings.IsEnglish;
+        var menu = new ContextMenuStrip();
+        var fontSub = new ToolStripMenuItem(en ? $"Text size ({_webFontPx}px)" : $"Cỡ chữ đề bài ({_webFontPx}px)");
+        fontSub.DropDownItems.Add(en ? "Smaller (A-)" : "Thu nhỏ chữ (A-)", null, (_, _) =>
+        {
+            _webFontPx = Math.Clamp(_webFontPx - 1, 11, 18);
+            AdjustFont(-1f);
+            PushDockStateToWebView();
+        });
+        fontSub.DropDownItems.Add(en ? "Default (A)" : "Mặc định (A)", null, (_, _) =>
+        {
+            _webFontPx = 13;
+            _contentFontPt = 10.5f * (_dpiScale > 1.2f ? 1.15f : 1.0f);
+            RefreshContent();
+            PushDockStateToWebView();
+        });
+        fontSub.DropDownItems.Add(en ? "Larger (A+)" : "Phóng to chữ (A+)", null, (_, _) =>
+        {
+            _webFontPx = Math.Clamp(_webFontPx + 1, 11, 18);
+            AdjustFont(1f);
+            PushDockStateToWebView();
+        });
+        menu.Items.Add(fontSub);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(en ? "Change exam..." : "Đổi đề...", null, (_, _) => { PromptOpenExam(); PushDockStateToWebView(); });
+        menu.Items.Add(en ? "My Items & Account" : "Bài của tôi & Tài khoản", null, (_, _) => { OpenLoginOrMyItems(); PushDockStateToWebView(); });
+        menu.Items.Add(en ? "Switch Light / Dark theme" : "Chuyển giao diện Sáng / Tối", null, (_, _) =>
+        {
+            _isDark = !_isDark;
+            ApplyTheme();
+            PushDockStateToWebView();
+        });
+        menu.Items.Add(_collapsed ? (en ? "▴ Expand dock (Alt+M)" : "▴ Mở rộng khung đề (Alt+M)") : (en ? "▾ Collapse dock (Alt+M)" : "▾ Thu gọn khung đề (Alt+M)"),
+            null, (_, _) => { ToggleCollapse(); PushDockStateToWebView(); });
+
+        var dockSub = new ToolStripMenuItem(en ? "Dock mode" : "Chế độ gắn khung đề");
+        var miFloat = new ToolStripMenuItem(en ? "Floating bottom bar (Safe · Default)" : "Thanh nổi ở đáy (An toàn · Mặc định)", null, (_, _) => SetDockMode("float")) { Checked = _dockMethod == "float" };
+        var miAppBar = new ToolStripMenuItem(en ? "Pinned bottom AppBar" : "Dính đáy màn hình (AppBar)", null, (_, _) => SetDockMode("appbar")) { Checked = _dockMethod == "appbar" };
+        dockSub.DropDownItems.Add(miFloat);
+        dockSub.DropDownItems.Add(miAppBar);
+        menu.Items.Add(dockSub);
+
+        menu.Items.Add(en ? "Settings & Diagnostics..." : "Cài đặt & Chẩn đoán...", null, (_, _) => OpenAboutDiagnostics());
+        menu.Items.Add(en ? "Help & Guide" : "Trợ giúp & Hướng dẫn", null, (_, _) => { using var g = new PerAppGuideDialog(_appKind); g.ShowDialog(this); });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(en ? "Hide dock (keep working in Office)" : "Đóng / ẩn khung đề (giữ nguyên bài đang làm)", null, (_, _) => CloseDockSafely());
+        menu.Items.Add(en ? "Save & return to CertiLab Home" : "Lưu & về trang chủ CertiLab", null, (_, _) =>
+        {
+            SaveSessionProgress(includeWorkBackup: true);
+            TryAutoSnapshot("home");
+            ReturnToHomeRequested = true;
+            Close();
+        });
+
+        var cursorPt = Cursor.Position;
+        menu.Show(cursorPt.X, Math.Max(12, Top - menu.PreferredSize.Height - 2));
     }
 
     protected override void WndProc(ref Message m)
@@ -1843,6 +2073,14 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
     internal void SetTestAuthForTest(SavedAuthSession auth) => _auth = auth;
 
     internal Task TriggerFinalSubmitForTestAsync() => ShowFinalReport1000CoreAsync();
+
+    internal bool IsWebDockReadyForTest => _dockBridge.IsReady;
+
+    internal Task<string> ExecWebDockScriptForTestAsync(string js) => _dockBridge.ExecuteScriptForTestAsync(js);
+
+    internal Task CaptureWebDockPreviewForTestAsync(string outputPath) => _dockBridge.CapturePreviewForTestAsync(outputPath);
+
+    internal void ReopenDockFromHiddenForTest() => ReopenDockFromHidden();
 
     internal void SubmitCurrentProjectHeadlessForTest()
     {
