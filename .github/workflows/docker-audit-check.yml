@@ -7,7 +7,7 @@ jobs:
   docker-audit-pair:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build LMS Server Docker image
         run: docker build -f Tools/LmsServer/Dockerfile -t certilab-lms-check:local .
