@@ -272,13 +272,13 @@ def test_sample_bundles_audit_pair_and_server_publish_gate():
             )
             assert r_draft.status_code == 200, r_draft.text
 
-            # 3. Public publish WITH valid audit_token -> ALLOWED 200
-            r_pub = c.post(
+            # 3. Public publish WITH valid audit_token BUT missing starter_sha256 -> BLOCKED 400
+            r_no_sha = c.post(
                 "/api/authoring/exams",
                 headers=hdr,
                 json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": exam_obj, "audit_token": aud["auditToken"]},
             )
-            assert r_pub.status_code == 200, r_pub.text
+            assert r_no_sha.status_code == 400
 
             # 4. Public publish AFTER modifying checks with OLD audit_token -> BLOCKED 400
             tampered = json.loads(json.dumps(exam_obj))
@@ -286,7 +286,7 @@ def test_sample_bundles_audit_pair_and_server_publish_gate():
             r_tamper = c.post(
                 "/api/authoring/exams",
                 headers=hdr,
-                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": tampered, "audit_token": aud["auditToken"]},
+                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": tampered, "audit_token": aud["auditToken"], "starter_sha256": aud["starterSha256"]},
             )
             assert r_tamper.status_code == 400
 
@@ -327,19 +327,37 @@ def test_sample_bundles_audit_pair_and_server_publish_gate():
             r_bad = c.post(
                 "/api/authoring/exams",
                 headers=hdr,
-                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": bad_exam, "audit_token": aud["auditToken"]},
+                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": bad_exam, "audit_token": aud["auditToken"], "starter_sha256": aud["starterSha256"]},
             )
             assert r_bad.status_code == 400
 
-            # 8. Catalog API returns ONLY pair-verified checks (19/5/3 = 27)
+            # 8. Multi-project exam sent to single-pair audit-pair -> BLOCKED 400
+            multi_exam = json.loads(json.dumps(exam_obj))
+            multi_exam["projects"].append({
+                "id": "p2",
+                "title": "Project 2",
+                "tasks": exam_obj["projects"][0]["tasks"],
+            })
+            r_multi = c.post(
+                "/api/authoring/audit-pair",
+                headers=hdr,
+                data={"exam_json": json.dumps(multi_exam, ensure_ascii=False)},
+                files={
+                    "starter_file": (f"starter{ext}", (d / f"starter{ext}").read_bytes(), "application/octet-stream"),
+                    "solved_file": (f"solved{ext}", (d / f"solved{ext}").read_bytes(), "application/octet-stream"),
+                },
+            )
+            assert r_multi.status_code == 400
+
+            # 9. Catalog API returns ONLY pair-verified checks (21/6/4 = 31)
             cat_res = c.get("/api/authoring/catalog")
             assert cat_res.status_code == 200
             cj = cat_res.json()
-            assert cj["total"] == 27
-            assert cj["hiddenCount"] == 59
-            assert len(cj["byApp"]["excel"]) == 19
-            assert len(cj["byApp"]["word"]) == 5
-            assert len(cj["byApp"]["powerpoint"]) == 3
+            assert cj["total"] == 31
+            assert cj["hiddenCount"] == 55
+            assert len(cj["byApp"]["excel"]) == 21
+            assert len(cj["byApp"]["word"]) == 6
+            assert len(cj["byApp"]["powerpoint"]) == 4
 
     db_mod.reset_db_cache()
 

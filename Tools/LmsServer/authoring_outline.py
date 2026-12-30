@@ -51,17 +51,17 @@ def _infer_app_for_check(check_type: str) -> str:
 
 
 VERIFIED_AUTHORING_CHECKS: frozenset[str] = frozenset({
-    # Excel (19) — verified starter=0 / solved=full with mospractice-cli.exe
+    # Excel (21) — verified starter=0 / solved=full with mospractice-cli.exe
     "allOf", "anyOf", "cellFill", "cellFormula", "cellValue",
     "chartExists", "chartTitle", "conditionalFormat", "dataValidation",
     "definedName", "fontBold", "formulaUses", "freezeRows",
     "horizontalAlignment", "mergedRange", "numberFormat",
-    "sheetExists", "sheetOrder", "tableExists",
-    # Word (5)
+    "pageSetup", "sheetExists", "sheetOrder", "sheetProperty", "tableExists",
+    # Word (6)
     "wordPageSetup", "wordParagraphStyle", "wordTableExists",
-    "wordTextContains", "wordTocExists",
-    # PowerPoint (3)
-    "pptSlideHidden", "pptSlideText", "pptTransition",
+    "wordTextContains", "wordTocExists", "wordTrackChanges",
+    # PowerPoint (4)
+    "pptAnimation", "pptSlideHidden", "pptSlideText", "pptTransition",
 })
 
 

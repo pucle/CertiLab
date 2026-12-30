@@ -164,12 +164,23 @@ def save_authoring_exam(req: SaveExamReq, user=Depends(_require_author)):
                 "Nội dung đề đã thay đổi sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file trước khi xuất bản.",
             )
         submitted_starter_sha = (req.starter_sha256 or "").strip().lower()
-        if submitted_starter_sha and submitted_starter_sha != tok_starter_sha:
+        if not submitted_starter_sha:
+            raise HTTPException(
+                400,
+                "Thiếu mã băm SHA-256 của file gốc khi xuất bản đề thực hành. Vui lòng kiểm định lại cặp file trước khi xuất bản.",
+            )
+        if submitted_starter_sha != tok_starter_sha:
             raise HTTPException(
                 400,
                 "File gốc đã thay đổi (lệch mã băm SHA-256) sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file.",
             )
-        for proj in (exam_payload.get("projects") or []):
+        practical_projects = [p for p in (exam_payload.get("projects") or []) if p.get("tasks")]
+        if len(practical_projects) > 1:
+            raise HTTPException(
+                400,
+                "Đề thực hành có nhiều project: mỗi project phải được kiểm định riêng bằng cặp file của chính nó (hiện chỉ hỗ trợ xuất bản công khai 1 cặp file/đề).",
+            )
+        for proj in practical_projects:
             p_sha = str(proj.get("templateSha256") or "").strip().lower()
             if p_sha and p_sha != tok_starter_sha:
                 raise HTTPException(
@@ -1030,6 +1041,12 @@ async def audit_starter_and_solved_pair(
             ]
         except zipfile.BadZipFile:
             raise HTTPException(400, "File dữ liệu gốc không phải định dạng Office OOXML hợp lệ.")
+
+    if len([p for p in (exam_obj.get("projects") or []) if p.get("tasks")]) > 1:
+        raise HTTPException(
+            400,
+            "Đề có nhiều project: hiện chưa hỗ trợ dùng chung 1 cặp file để kiểm định nhiều project. Vui lòng kiểm định từng project riêng.",
+        )
 
     starter_earned = 0.0
     starter_max = 0.0
