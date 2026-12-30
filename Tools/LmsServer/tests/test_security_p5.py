@@ -112,12 +112,18 @@ def test_migration_014_idempotency_keys_reversible(p5_app):
             ("h1", "u1", "/api/attempts/start", 200, "{}", "2026-12-27T00:00:00Z"),
         )
         db.commit()
-        rolled = downgrade(db, steps=1)
-        assert rolled == ["014_idempotency_keys"]
+        # Roll back to remove 014_idempotency_keys (handles newer migrations like 015+)
+        rolled = []
+        while "014_idempotency_keys" in applied_versions(db):
+            step = downgrade(db, steps=1)
+            assert step, "Expected downgrade to roll back at least one migration"
+            rolled.extend(step)
+        assert "014_idempotency_keys" in rolled
         assert "014_idempotency_keys" not in applied_versions(db)
         # Upgrade again must succeed cleanly
         reup = upgrade(db)
-        assert reup == ["014_idempotency_keys"]
+        assert "014_idempotency_keys" in reup
+        assert set(rolled).issubset(set(reup))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
