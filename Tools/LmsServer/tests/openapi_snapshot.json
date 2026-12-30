@@ -1241,6 +1241,31 @@
         }
       }
     },
+    "/api/authoring/sample-bundle/{app}/{item}": {
+      "get": {
+        "params": [
+          [
+            "path",
+            "app",
+            true
+          ],
+          [
+            "path",
+            "item",
+            true
+          ]
+        ],
+        "request": null,
+        "responses": {
+          "200": [
+            "application/json"
+          ],
+          "422": [
+            "application/json"
+          ]
+        }
+      }
+    },
     "/api/authoring/samples": {
       "get": {
         "params": [],
@@ -5118,6 +5143,7 @@
     "SaveExamReq": {
       "properties": [
         "app",
+        "audit_token",
         "duration_minutes",
         "exam",
         "id",

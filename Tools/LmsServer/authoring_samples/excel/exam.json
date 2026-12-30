@@ -1,0 +1,52 @@
+{
+  "id": "sample-excel-authoring",
+  "app": "excel",
+  "title": "Đề mẫu Excel — Báo cáo doanh số Q1",
+  "durationMinutes": 20,
+  "passingScore": 700,
+  "projects": [
+    {
+      "id": "p1",
+      "title": "Báo cáo doanh số Q1",
+      "template": "starter.xlsx",
+      "tasks": [
+        {
+          "id": "t1",
+          "text": "Tại sheet 'Sales Q1', ô D2, viết công thức SUM tính tổng B2:C2.",
+          "hints": [
+            "Dùng hàm =SUM(B2:C2)"
+          ],
+          "checks": [
+            {
+              "type": "formulaUses",
+              "sheet": "Sales Q1",
+              "cell": "D2",
+              "accept": [
+                "SUM("
+              ],
+              "points": 5
+            }
+          ]
+        },
+        {
+          "id": "t2",
+          "text": "Tại sheet 'Sales Q1', ô D4, viết công thức SUM tính tổng D2:D3.",
+          "hints": [
+            "Dùng hàm =SUM(D2:D3)"
+          ],
+          "checks": [
+            {
+              "type": "formulaUses",
+              "sheet": "Sales Q1",
+              "cell": "D4",
+              "accept": [
+                "SUM("
+              ],
+              "points": 5
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

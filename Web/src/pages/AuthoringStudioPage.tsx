@@ -102,6 +102,24 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
   const [inboxChoices, setInboxChoices] = useState<Record<string, SubjectApp>>({});
   const [inboxSelected, setInboxSelected] = useState<Record<string, boolean>>({});
 
+  // Live check catalog counts (single source of truth from Core/CheckSpecs.cs)
+  const [liveCounts, setLiveCounts] = useState<Record<SubjectApp, number>>({ excel: 44, word: 21, powerpoint: 21 });
+  const [auditToken, setAuditToken] = useState('');
+
+  useEffect(() => {
+    apiFetch<any>('/api/authoring/catalog')
+      .then((d) => {
+        if (d?.byApp) {
+          setLiveCounts({
+            excel: (d.byApp.excel || []).length,
+            word: (d.byApp.word || []).length,
+            powerpoint: (d.byApp.powerpoint || []).length,
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const isStaff = user.role === 'admin' || user.role === 'teacher';
   const cfg = selectedApp ? SUBJECT_CONFIGS[selectedApp] : null;
 
@@ -184,6 +202,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
           is_public: isPublic,
           summary: `Khởi tạo từ Authoring Studio (${SUBJECT_CONFIGS[selectedApp].examCode})`,
           exam: composedExam || { app: selectedApp, projects: [] },
+          audit_token: auditToken,
         }),
       });
       setMsg(`Đã lưu đề "${res.title}" (v${res.version}, mã ${res.id}).`);
@@ -325,7 +344,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
                     <span style={{ fontWeight: 700, fontSize: 12, padding: '3px 9px', borderRadius: 999, background: s.softBg, color: s.color }}>
                       {s.examCode} · {s.ext}
                     </span>
-                    <span className="muted" style={{ fontSize: 12 }}>{s.checks.length} kiểu check</span>
+                    <span className="muted" style={{ fontSize: 12 }}>{liveCounts[app]} kiểu check</span>
                   </div>
                   <h2 style={{ margin: '0 0 6px', fontSize: 20, color: s.color }}>{s.name}</h2>
                   <p className="muted" style={{ fontSize: 13.5, lineHeight: 1.5, margin: '0 0 12px' }}>{s.desc}</p>
@@ -374,7 +393,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
             <h1 style={{ margin: 0, fontSize: 20 }}>Authoring Studio — {cfg.name}</h1>
           </div>
           <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
-            Đang hiển thị riêng {cfg.checks.length} kiểu check OOXML và {cfg.objectives.length} nhóm mục tiêu của {cfg.examCode}.
+            Đang hiển thị riêng {liveCounts[selectedApp]} kiểu kiểm tra OOXML và {cfg.objectives.length} nhóm mục tiêu của {cfg.examCode}.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -397,7 +416,7 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
             type="button"
             className={`btn ${tab === k ? 'primary' : ''}`}
             style={tab === k ? { background: cfg.color, borderColor: cfg.color } : undefined}
-            onClick={() => setTab(k)}
+            onClick={() => { setTab(k); setMsg(''); setValidationRes(null); }}
           >
             {label}
           </button>
@@ -422,9 +441,10 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
         <StrictAuthoringPanel
           app={selectedApp}
           accentColor={cfg.color}
-          onConfirmedDocument={(k, doc) => {
+          onConfirmedDocument={(k, doc, token) => {
             if (k === 'practice' && doc) {
               setComposedExam(doc);
+              setAuditToken(token || '');
               setTitle(doc.title || title);
               setTab('exams');
               setMsg('Đã xác nhận logic chấm ("Máy hiểu như sau"). Bấm "Lưu phiên bản đề" để lưu.');

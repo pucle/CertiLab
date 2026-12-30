@@ -187,3 +187,108 @@ def test_round_trip_export_reimport_practice():
     errs = ao.validate_practice_exam_strict(reloaded)
     assert [e for e in errs if e.get("severity") != "warning"] == []
     assert reloaded == res1["data"]
+
+
+def test_sample_bundles_audit_pair_and_server_publish_gate():
+    import os
+    import tempfile
+    from fastapi.testclient import TestClient
+
+    cli = Path(r"D:\Downloads\ExcelPractice\Tools\GradeCli\bin\Release\net8.0\mospractice-cli.exe")
+    if not cli.exists():
+        pytest.skip("mospractice-cli.exe not available")
+
+    tmp = tempfile.mkdtemp(prefix="certilab_gate_")
+    os.environ["DATABASE_URL"] = ""
+    os.environ["DATABASE_POOLED_URL"] = ""
+    os.environ["STORAGE_BACKEND"] = "local"
+    os.environ["LMS_DATA"] = tmp
+    os.environ["JWT_SECRET"] = "gate-test-secret-0123456789abcdef012345"
+    os.environ["MOSPRACTICE_CLI"] = str(cli)
+
+    import db as db_mod
+    db_mod.reset_db_cache()
+    import importlib
+    import server as srv
+    importlib.reload(srv)
+    import auth
+
+    tok = auth.issue_token({"sub": "gv_gate", "id": "gv_gate", "role": "teacher", "displayName": "GV"})
+    hdr = {"Authorization": f"Bearer {tok}"}
+    c = TestClient(srv.app)
+
+    samples_root = Path(__file__).resolve().parent.parent / "authoring_samples"
+    ext_map = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}
+
+    for app, ext in ext_map.items():
+        d = samples_root / app
+        assert (d / f"starter{ext}").exists()
+        assert (d / f"solved{ext}").exists()
+        assert (d / "outline.txt").exists()
+        assert (d / "exam.json").exists()
+
+        # Verify outline parses cleanly
+        o_res = ao.parse_practice_outline((d / "outline.txt").read_text(encoding="utf-8"))
+        assert o_res["valid"] is True, f"{app}: {o_res['errors']}"
+
+        # Verify download endpoints work
+        assert c.get(f"/api/authoring/sample-bundle/{app}/starter").status_code == 200
+        assert c.get(f"/api/authoring/sample-bundle/{app}/solved").status_code == 200
+        assert c.get(f"/api/authoring/sample-bundle/{app}/outline").status_code == 200
+
+        # Verify audit-pair passes with starter=0, solved=max and issues auditToken
+        exam_obj = json.loads((d / "exam.json").read_text(encoding="utf-8"))
+        r_aud = c.post(
+            "/api/authoring/audit-pair",
+            headers=hdr,
+            data={"exam_json": json.dumps(exam_obj, ensure_ascii=False)},
+            files={
+                "starter_file": (f"starter{ext}", (d / f"starter{ext}").read_bytes(), "application/octet-stream"),
+                "solved_file": (f"solved{ext}", (d / f"solved{ext}").read_bytes(), "application/octet-stream"),
+            },
+        )
+        assert r_aud.status_code == 200, r_aud.text
+        aud = r_aud.json()
+        assert aud["ok"] is True, aud
+        assert aud["starterScore"] == 0
+        assert aud["solvedScore"] == aud["solvedMax"] and aud["solvedMax"] > 0
+        assert aud["auditToken"]
+
+        # Only test publish gate once on Excel bundle
+        if app == "excel":
+            # 1. Public publish WITHOUT audit_token -> BLOCKED 400
+            r_no_tok = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": exam_obj},
+            )
+            assert r_no_tok.status_code == 400
+
+            # 2. Private draft WITHOUT audit_token -> ALLOWED 200
+            r_draft = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={"app": app, "title": exam_obj["title"], "is_public": False, "exam": exam_obj},
+            )
+            assert r_draft.status_code == 200, r_draft.text
+
+            # 3. Public publish WITH valid audit_token -> ALLOWED 200
+            r_pub = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": exam_obj, "audit_token": aud["auditToken"]},
+            )
+            assert r_pub.status_code == 200, r_pub.text
+
+            # 4. Public publish AFTER modifying checks with OLD audit_token -> BLOCKED 400
+            tampered = json.loads(json.dumps(exam_obj))
+            tampered["projects"][0]["tasks"][0]["checks"][0]["points"] = 99
+            r_tamper = c.post(
+                "/api/authoring/exams",
+                headers=hdr,
+                json={"app": app, "title": exam_obj["title"], "is_public": True, "exam": tampered, "audit_token": aud["auditToken"]},
+            )
+            assert r_tamper.status_code == 400
+
+    db_mod.reset_db_cache()
+

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiFetch } from '../../api/client';
+import { API_BASE, apiFetch } from '../../api/client';
 
 type SubjectApp = 'excel' | 'word' | 'powerpoint';
 type ModeKind = 'quiz' | 'practice';
@@ -41,11 +41,13 @@ export function StrictAuthoringPanel({
 }: {
   app: SubjectApp;
   accentColor: string;
-  onConfirmedDocument?: (kind: ModeKind, doc: any) => void;
+  onConfirmedDocument?: (kind: ModeKind, doc: any, auditToken?: string) => void;
 }) {
   const [kind, setKind] = useState<ModeKind>('practice');
   const [way, setWay] = useState<InputWay>('form');
   const [catalog, setCatalog] = useState<CheckSpec[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState('');
   const [samples, setSamples] = useState<any | null>(null);
   const [promptText, setPromptText] = useState('');
   const [outlineText, setOutlineText] = useState('');
@@ -78,15 +80,51 @@ export function StrictAuthoringPanel({
   const [starterFile, setStarterFile] = useState<File | null>(null);
   const [solvedFile, setSolvedFile] = useState<File | null>(null);
   const [auditResult, setAuditResult] = useState<any | null>(null);
+  const [auditToken, setAuditToken] = useState('');
 
-  useEffect(() => {
+  const invalidateAudit = () => {
+    setAuditResult(null);
+    setAuditToken('');
+    setConfirmed(false);
+  };
+
+  const clearFeedback = () => {
+    setErrors([]);
+    setWarnings([]);
+    setMsg('');
+  };
+
+  const switchWay = (next: InputWay) => {
+    clearFeedback();
+    setWay(next);
+  };
+
+  const switchKind = (next: ModeKind) => {
+    clearFeedback();
+    setUnderstanding(null);
+    invalidateAudit();
+    setKind(next);
+  };
+
+  const loadCatalog = () => {
+    setCatalogLoading(true);
+    setCatalogError('');
     apiFetch<any>('/api/authoring/catalog')
       .then((d) => {
         const list: CheckSpec[] = (d?.byApp && d.byApp[app]) || [];
         setCatalog(list);
         if (list.length > 0) setSelectedCheckType(list[0].type);
+        setCatalogLoading(false);
       })
-      .catch(() => setCatalog([]));
+      .catch((e: any) => {
+        setCatalog([]);
+        setCatalogError(e?.message || 'Không tải được danh sách kiểu kiểm tra từ máy chủ.');
+        setCatalogLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadCatalog();
     apiFetch<any>('/api/authoring/samples')
       .then((d) => setSamples(d))
       .catch(() => setSamples(null));
@@ -99,6 +137,7 @@ export function StrictAuthoringPanel({
   }, [kind, app]);
 
   const activeSpec = catalog.find((c) => c.type === selectedCheckType) || null;
+  const specByType = Object.fromEntries(catalog.map((c) => [c.type, c]));
 
   const suggestPromptFromSpec = () => {
     if (!activeSpec) return;
@@ -126,8 +165,8 @@ export function StrictAuthoringPanel({
     setFormTasks(next);
     setTaskPrompt('');
     setTaskHint('');
-    setConfirmed(false);
-    setMsg(`Đã thêm câu ${next.length} (${activeSpec.type}).`);
+    invalidateAudit();
+    setMsg(`Đã thêm câu ${next.length}: ${activeSpec.label} (${activeSpec.type}).`);
   };
 
   const addQuizQuestion = () => {
@@ -178,7 +217,7 @@ export function StrictAuthoringPanel({
   };
 
   const runParseOutline = async () => {
-    setConfirmed(false);
+    invalidateAudit();
     try {
       const res = await apiFetch<any>('/api/authoring/parse-outline', {
         method: 'POST',
@@ -186,8 +225,8 @@ export function StrictAuthoringPanel({
       });
       setErrors(res.errors || []);
       setWarnings(res.warnings || []);
-      setUnderstanding(res.machineUnderstanding || null);
-      setParsedDoc(res.document || null);
+      setUnderstanding(res.ok ? res.machineUnderstanding || null : null);
+      setParsedDoc(res.ok ? res.document || null : null);
       setMsg(res.ok ? '✓ Đọc dàn ý thành công! Xem mục "Máy hiểu như sau" để xác nhận.' : `✗ Chặn xuất bản: ${(res.errors || []).length} lỗi trong dàn ý.`);
     } catch (e: any) {
       setMsg(e.message || 'Không thể phân tích dàn ý.');
@@ -207,8 +246,10 @@ export function StrictAuthoringPanel({
       fd.append('solved_file', solvedFile);
       const res = await apiFetch<any>('/api/authoring/audit-pair', { method: 'POST', body: fd });
       setAuditResult(res);
+      setAuditToken(res.ok && res.auditToken ? res.auditToken : '');
       setMsg(res.messageVi || '');
     } catch (e: any) {
+      setAuditToken('');
       setMsg(e.message || 'Không thể kiểm định cặp file.');
     }
   };
@@ -222,6 +263,85 @@ export function StrictAuthoringPanel({
     }
   };
 
+  const renderReadableUnderstanding = () => {
+    const doc = parsedDoc;
+    if (kind === 'practice' && doc?.projects?.length) {
+      return (
+        <div style={{ display: 'grid', gap: 10 }}>
+          {doc.projects.map((p: any, pi: number) => (
+            <div key={p.id || pi} style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12 }}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>
+                Project {pi + 1}: {p.title || p.id}
+                {p.template ? <span className="muted" style={{ fontWeight: 400 }}> · File gốc: <code>{p.template}</code></span> : null}
+              </div>
+              <div style={{ display: 'grid', gap: 8 }}>
+                {(p.tasks || []).map((t: any, ti: number) => (
+                  <div key={t.id || ti} style={{ background: 'var(--bg-subtle, #f8fafc)', borderRadius: 6, padding: 10, fontSize: 13.5 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                      Câu {ti + 1}: {t.text}
+                    </div>
+                    {(t.checks || []).map((c: any, ci: number) => {
+                      const label = specByType[c.type]?.label || c.type;
+                      const parts: string[] = [];
+                      if (c.sheet) parts.push(`Sheet "${c.sheet}"`);
+                      if (c.cell) parts.push(`Ô ${c.cell}`);
+                      if (c.range) parts.push(`Vùng ${c.range}`);
+                      if (c.target) parts.push(`Đối tượng ${c.target}`);
+                      if (c.property) parts.push(`Thuộc tính ${c.property}`);
+                      if (c.expected !== undefined && c.expected !== '') parts.push(`Kết quả mong đợi: ${c.expected}`);
+                      if (c.value !== undefined && c.value !== '') parts.push(`Giá trị: ${c.value}`);
+                      if (Array.isArray(c.accept) && c.accept.length) parts.push(`Chấp nhận: ${c.accept.join(', ')}`);
+                      return (
+                        <div key={ci} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginTop: 3 }}>
+                          <span>
+                            • <b>{label}</b> <span className="muted">({c.type})</span>
+                            {parts.length ? ` — ${parts.join(' · ')}` : ''}
+                          </span>
+                          <span style={{ fontWeight: 700, color: accentColor }}>{c.points ?? 1} điểm</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (kind === 'quiz' && doc?.questions?.length) {
+      return (
+        <div style={{ display: 'grid', gap: 8 }}>
+          {doc.questions.map((q: any, qi: number) => {
+            const p = q.payload || {};
+            const ansText =
+              q.qType === 'short_text'
+                ? (p.acceptedAnswers || []).join(' | ')
+                : q.qType === 'order'
+                ? (p.correctOrder || []).join(' → ')
+                : (p.correctIndices || [])
+                    .map((idx: number) => `${String.fromCharCode(65 + idx)} (${(p.options || [])[idx] ?? ''})`)
+                    .join(', ');
+            return (
+              <div key={qi} style={{ background: 'var(--bg-subtle, #f8fafc)', borderRadius: 6, padding: 10, fontSize: 13.5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <strong>Câu {qi + 1}: {p.prompt || q.title}</strong>
+                  <span style={{ fontWeight: 700, color: accentColor }}>{q.points ?? 1000} điểm</span>
+                </div>
+                <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
+                  Loại: <b>{q.qType}</b> · Đáp án đúng: <b>{ansText || '—'}</b>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    return null;
+  };
+
   return (
     <div style={{ display: 'grid', gap: 14 }}>
       <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
@@ -230,7 +350,7 @@ export function StrictAuthoringPanel({
             type="button"
             className={`btn sm ${kind === 'practice' ? 'primary' : ''}`}
             style={kind === 'practice' ? { background: accentColor, borderColor: accentColor } : undefined}
-            onClick={() => { setKind('practice'); setErrors([]); setUnderstanding(null); setConfirmed(false); }}
+            onClick={() => switchKind('practice')}
           >
             Đề thực hành ({app.toUpperCase()})
           </button>
@@ -238,7 +358,7 @@ export function StrictAuthoringPanel({
             type="button"
             className={`btn sm ${kind === 'quiz' ? 'primary' : ''}`}
             style={kind === 'quiz' ? { background: accentColor, borderColor: accentColor } : undefined}
-            onClick={() => { setKind('quiz'); setErrors([]); setUnderstanding(null); setConfirmed(false); }}
+            onClick={() => switchKind('quiz')}
           >
             Đề Quiz (5 loại câu)
           </button>
@@ -255,7 +375,7 @@ export function StrictAuthoringPanel({
               type="button"
               className={`btn sm ${way === k ? 'primary' : 'ghost'}`}
               style={way === k ? { background: accentColor, borderColor: accentColor } : undefined}
-              onClick={() => setWay(k)}
+              onClick={() => switchWay(k)}
             >
               {label}
             </button>
@@ -276,25 +396,41 @@ export function StrictAuthoringPanel({
             A. Tạo đề bằng biểu mẫu có cấu trúc (0 AI · không đoán ý câu văn)
           </h3>
           <label className="field-label">Tiêu đề đề</label>
-          <input className="input" value={examTitle} onChange={(e) => setExamTitle(e.target.value)} style={{ width: '100%', marginBottom: 12 }} />
+          <input
+            className="input"
+            value={examTitle}
+            onChange={(e) => { setExamTitle(e.target.value); invalidateAudit(); }}
+            style={{ width: '100%', marginBottom: 12 }}
+          />
 
           {kind === 'practice' ? (
             <div style={{ display: 'grid', gap: 10 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
                 <div>
-                  <label className="field-label">Loại kiểm tra (đồng bộ trực tiếp từ CheckSpecs.cs — {catalog.length} loại)</label>
-                  <select
-                    className="input"
-                    value={selectedCheckType}
-                    onChange={(e) => { setSelectedCheckType(e.target.value); setCheckParams({}); }}
-                    style={{ width: '100%' }}
-                  >
-                    {catalog.map((c) => (
-                      <option key={c.type} value={c.type}>
-                        {c.type} — {c.label}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="field-label">
+                    Loại kiểm tra {catalogLoading ? '(đang tải…)' : `(${catalog.length} loại từ CheckSpecs.cs)`}
+                  </label>
+                  {catalogLoading ? (
+                    <div className="input" style={{ color: '#64748b' }}>Đang tải danh sách kiểu kiểm tra…</div>
+                  ) : catalogError ? (
+                    <div style={{ border: '1px solid #FCA5A5', background: '#FEF2F2', color: '#991B1B', borderRadius: 6, padding: '8px 10px', fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span>{catalogError}</span>
+                      <button type="button" className="btn sm" onClick={loadCatalog}>Thử lại</button>
+                    </div>
+                  ) : (
+                    <select
+                      className="input"
+                      value={selectedCheckType}
+                      onChange={(e) => { setSelectedCheckType(e.target.value); setCheckParams({}); }}
+                      style={{ width: '100%' }}
+                    >
+                      {catalog.map((c) => (
+                        <option key={c.type} value={c.type}>
+                          {c.label} ({c.type})
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label className="field-label">Điểm</label>
@@ -336,7 +472,7 @@ export function StrictAuthoringPanel({
                 <input className="input" value={taskHint} onChange={(e) => setTaskHint(e.target.value)} style={{ width: '100%' }} />
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="btn" onClick={addPracticeTask}>+ Thêm câu vào đề ({formTasks.length})</button>
+                <button type="button" className="btn" disabled={!activeSpec} onClick={addPracticeTask}>+ Thêm câu vào đề ({formTasks.length})</button>
                 <button type="button" className="btn primary" style={{ background: accentColor, borderColor: accentColor }} onClick={runValidateForm}>
                   Kiểm tra nghiêm ngặt &amp; Xem "Máy hiểu như sau"
                 </button>
@@ -414,7 +550,7 @@ export function StrictAuthoringPanel({
             className="input"
             rows={14}
             value={outlineText}
-            onChange={(e) => setOutlineText(e.target.value)}
+            onChange={(e) => { setOutlineText(e.target.value); invalidateAudit(); }}
             placeholder="Dán dàn ý văn bản vào đây hoặc nạp mẫu từ tab 'File mẫu & Dàn ý trống'..."
             style={{ width: '100%', fontFamily: 'Consolas, monospace', fontSize: 12.5, marginBottom: 10 }}
           />
@@ -426,13 +562,14 @@ export function StrictAuthoringPanel({
               <button
                 type="button"
                 className="btn"
-                onClick={() =>
+                onClick={() => {
+                  invalidateAudit();
                   setOutlineText(
                     kind === 'quiz'
                       ? samples.quiz?.sampleOutline || ''
                       : samples.practice?.[app]?.sampleOutline || '',
-                  )
-                }
+                  );
+                }}
               >
                 Nạp dàn ý mẫu
               </button>
@@ -465,10 +602,10 @@ export function StrictAuthoringPanel({
         </div>
       )}
 
-      {/* Samples & Blank Outlines */}
+      {/* Samples & Blank Outlines + Verified Binary Bundles */}
       {way === 'samples' && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Tải dàn ý mẫu, dàn ý trống &amp; prompt chuẩn</h3>
+          <h3 style={{ marginTop: 0 }}>Tải bộ mẫu đầy đủ: file gốc, file đáp án, dàn ý &amp; prompt</h3>
           {!samples ? (
             <p className="muted">Đang tải danh sách mẫu…</p>
           ) : (
@@ -481,16 +618,31 @@ export function StrictAuthoringPanel({
                   <button type="button" className="btn sm" onClick={() => downloadTextFile('quiz-prompt.txt', samples.quiz.prompt)}>Tải prompt mẫu Quiz</button>
                 </div>
               </div>
-              {(['excel', 'word', 'powerpoint'] as SubjectApp[]).map((a) => (
-                <div key={a} style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12 }}>
-                  <div style={{ fontWeight: 700, marginBottom: 6 }}>Thực hành {a.toUpperCase()}</div>
-                  <div style={{ display: 'grid', gap: 6 }}>
-                    <button type="button" className="btn sm" onClick={() => downloadTextFile(`${a}-sample.txt`, samples.practice[a].sampleOutline)}>Tải dàn ý mẫu {a}</button>
-                    <button type="button" className="btn sm" onClick={() => downloadTextFile(`${a}-blank.txt`, samples.practice[a].blankOutline)}>Tải dàn ý trống {a}</button>
-                    <button type="button" className="btn sm" onClick={() => downloadTextFile(`${a}-prompt.txt`, samples.practice[a].prompt)}>Tải prompt mẫu {a}</button>
+              {(['excel', 'word', 'powerpoint'] as SubjectApp[]).map((a) => {
+                const b = samples.practice[a]?.bundle;
+                return (
+                  <div key={a} style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, padding: 12 }}>
+                    <div style={{ fontWeight: 700, marginBottom: 6 }}>Thực hành {a.toUpperCase()}</div>
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      {b && (
+                        <>
+                          <a className="btn sm primary" style={{ textAlign: 'center', textDecoration: 'none' }} href={`${API_BASE}${b.starterUrl}`} download={b.starterName}>
+                            Tải file gốc ({b.starterName})
+                          </a>
+                          <a className="btn sm" style={{ textAlign: 'center', textDecoration: 'none' }} href={`${API_BASE}${b.solvedUrl}`} download={b.solvedName}>
+                            Tải file đáp án ({b.solvedName})
+                          </a>
+                          <a className="btn sm" style={{ textAlign: 'center', textDecoration: 'none' }} href={`${API_BASE}${b.outlineUrl}`} download={b.outlineName}>
+                            Tải dàn ý khớp file mẫu
+                          </a>
+                        </>
+                      )}
+                      <button type="button" className="btn sm ghost" onClick={() => downloadTextFile(`${a}-blank.txt`, samples.practice[a].blankOutline)}>Tải dàn ý trống {a}</button>
+                      <button type="button" className="btn sm ghost" onClick={() => downloadTextFile(`${a}-prompt.txt`, samples.practice[a].prompt)}>Tải prompt mẫu {a}</button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -536,31 +688,41 @@ export function StrictAuthoringPanel({
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
             <div>
               <label className="field-label">File dữ liệu gốc</label>
-              <input type="file" onChange={(e) => setStarterFile(e.target.files?.[0] || null)} />
+              <input type="file" onChange={(e) => { setStarterFile(e.target.files?.[0] || null); invalidateAudit(); }} />
             </div>
             <div>
               <label className="field-label">File đáp án</label>
-              <input type="file" onChange={(e) => setSolvedFile(e.target.files?.[0] || null)} />
+              <input type="file" onChange={(e) => { setSolvedFile(e.target.files?.[0] || null); invalidateAudit(); }} />
             </div>
           </div>
           <button type="button" className="btn sm" onClick={runAuditPair}>Chạy kiểm định cặp file</button>
           {auditResult && (
             <div style={{ marginTop: 8, fontSize: 13, color: auditResult.ok ? '#107C41' : '#C50F1F' }}>
               <b>{auditResult.messageVi}</b> (Gốc: {auditResult.starterScore}/{auditResult.starterMax} · Đáp án: {auditResult.solvedScore}/{auditResult.solvedMax})
+              {auditResult.ok && auditToken && <span className="muted"> · Đã cấp chứng nhận kiểm định từ máy chủ.</span>}
             </div>
           )}
         </div>
       )}
 
-      {/* "Máy hiểu như sau" Confirmation Screen */}
+      {/* "Máy hiểu như sau" Confirmation Screen (human-readable first, raw JSON hidden in <details>) */}
       {understanding && errors.length === 0 && (
         <div className="card" style={{ borderLeft: '4px solid #107C41' }}>
           <h3 style={{ marginTop: 0, color: '#107C41' }}>Máy hiểu như sau — Xác nhận trước khi xuất bản</h3>
-          <pre style={{ background: 'var(--bg-subtle, #f8fafc)', padding: 12, borderRadius: 8, fontSize: 12.5, maxHeight: 260, overflow: 'auto' }}>
-            {JSON.stringify(understanding, null, 2)}
-          </pre>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, fontSize: 13.5 }}>
-            <input type="checkbox" style={{ width: 'auto', flexShrink: 0 }} checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+          {renderReadableUnderstanding()}
+          <details style={{ marginTop: 10 }}>
+            <summary className="muted" style={{ cursor: 'pointer', fontSize: 12.5 }}>Xem chi tiết JSON</summary>
+            <pre style={{ background: 'var(--bg-subtle, #f8fafc)', padding: 12, borderRadius: 8, fontSize: 12, maxHeight: 240, overflow: 'auto', marginTop: 6 }}>
+              {JSON.stringify(understanding, null, 2)}
+            </pre>
+          </details>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 13.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              style={{ width: 'auto', margin: 0, flexShrink: 0 }}
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+            />
             <span>Tôi đã đọc và xác nhận logic chấm trên là chính xác.</span>
           </label>
           <div style={{ marginTop: 10 }}>
@@ -569,7 +731,7 @@ export function StrictAuthoringPanel({
               disabled={!confirmed}
               className="btn primary"
               style={{ background: accentColor, borderColor: accentColor }}
-              onClick={() => onConfirmedDocument?.(kind, parsedDoc)}
+              onClick={() => onConfirmedDocument?.(kind, parsedDoc, auditToken)}
             >
               Xác nhận &amp; Đưa vào đề thi
             </button>

@@ -1,0 +1,31 @@
+{
+  "id": "sample-ppt-authoring",
+  "app": "powerpoint",
+  "title": "Đề mẫu PowerPoint — Ẩn slide",
+  "durationMinutes": 20,
+  "passingScore": 700,
+  "projects": [
+    {
+      "id": "p1",
+      "title": "Trình chiếu PowerPoint mẫu",
+      "template": "starter.pptx",
+      "tasks": [
+        {
+          "id": "t1",
+          "text": "Ẩn slide số 1 (Hide Slide).",
+          "hints": [
+            "Chuột phải slide 1 -> Hide Slide"
+          ],
+          "checks": [
+            {
+              "type": "pptSlideHidden",
+              "target": "1",
+              "value": "true",
+              "points": 10
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

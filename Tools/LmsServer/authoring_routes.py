@@ -65,6 +65,30 @@ class SaveExamReq(BaseModel):
     is_public: bool = False
     summary: str = "Cập nhật đề"
     exam: dict[str, Any]
+    audit_token: str = ""
+
+
+def _exam_audit_hash(exam_obj: dict[str, Any]) -> str:
+    """Canonical SHA-256 digest of practical exam grading structure (app, projects, tasks, checks)."""
+    canonical = {
+        "app": str(exam_obj.get("app") or "").strip().lower(),
+        "projects": [
+            {
+                "id": p.get("id") or "",
+                "template": p.get("template") or "",
+                "tasks": [
+                    {
+                        "id": t.get("id") or "",
+                        "checks": t.get("checks") or [],
+                    }
+                    for t in (p.get("tasks") or [])
+                ],
+            }
+            for p in (exam_obj.get("projects") or [])
+        ],
+    }
+    raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 @router.get("/exams")
@@ -100,6 +124,34 @@ def save_authoring_exam(req: SaveExamReq, user=Depends(_require_author)):
     exam_payload["title"] = req.title.strip()
     exam_payload["durationMinutes"] = req.duration_minutes
     exam_payload["passingScore"] = req.passing_score
+
+    # Server-enforced publish gate: public practical exams with tasks require a matching audit_token
+    has_practical_tasks = any(
+        bool(p.get("tasks")) for p in (exam_payload.get("projects") or [])
+    )
+    if req.is_public and has_practical_tasks:
+        from auth import decode_token
+        if not req.audit_token:
+            raise HTTPException(
+                400,
+                "Không thể xuất bản công khai: đề thực hành bắt buộc phải kiểm định cặp file gốc (0 điểm) / đáp án (đủ điểm) trước khi xuất bản.",
+            )
+        try:
+            claims = decode_token(req.audit_token)
+        except Exception:
+            raise HTTPException(400, "Chứng nhận kiểm định cặp file không hợp lệ hoặc đã hết hạn. Vui lòng kiểm định lại.")
+        expected_hash = _exam_audit_hash(exam_payload)
+        if (
+            claims.get("typ") != "exam_audit"
+            or not claims.get("ok")
+            or claims.get("uid") != uid
+            or claims.get("examHash") != expected_hash
+        ):
+            raise HTTPException(
+                400,
+                "Nội dung đề đã thay đổi sau lần kiểm định gần nhất. Vui lòng chạy lại kiểm định cặp file trước khi xuất bản.",
+            )
+
     exam_json_str = json.dumps(exam_payload, ensure_ascii=False)
 
     if existing:
@@ -643,8 +695,61 @@ def get_authoring_catalog():
 
 @router.get("/samples")
 def get_authoring_samples_api():
-    """Downloadable sample Quiz/Practice outlines, blank templates, and schema-derived prompts."""
-    return _ao().get_authoring_samples()
+    """Downloadable sample Quiz/Practice outlines, blank templates, binary bundles, and schema-derived prompts."""
+    data = _ao().get_authoring_samples()
+    ext_map = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}
+    for app, ext in ext_map.items():
+        if app in (data.get("practice") or {}):
+            data["practice"][app]["bundle"] = {
+                "starterUrl": f"/api/authoring/sample-bundle/{app}/starter",
+                "starterName": f"{app}-starter{ext}",
+                "solvedUrl": f"/api/authoring/sample-bundle/{app}/solved",
+                "solvedName": f"{app}-solved{ext}",
+                "outlineUrl": f"/api/authoring/sample-bundle/{app}/outline",
+                "outlineName": f"{app}-outline.txt",
+                "examUrl": f"/api/authoring/sample-bundle/{app}/exam",
+                "examName": f"{app}-exam.json",
+            }
+    return data
+
+
+_SAMPLE_BUNDLE_ROOT = Path(__file__).resolve().parent / "authoring_samples"
+_SAMPLE_BUNDLE_FILES = {
+    "excel": {
+        "starter": ("starter.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "solved": ("solved.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "outline": ("outline.txt", "text/plain; charset=utf-8"),
+        "exam": ("exam.json", "application/json; charset=utf-8"),
+    },
+    "word": {
+        "starter": ("starter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "solved": ("solved.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "outline": ("outline.txt", "text/plain; charset=utf-8"),
+        "exam": ("exam.json", "application/json; charset=utf-8"),
+    },
+    "powerpoint": {
+        "starter": ("starter.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "solved": ("solved.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "outline": ("outline.txt", "text/plain; charset=utf-8"),
+        "exam": ("exam.json", "application/json; charset=utf-8"),
+    },
+}
+
+
+@router.get("/sample-bundle/{app}/{item}")
+def download_authoring_sample_bundle(app: str, item: str):
+    """Download verified starter/solved/outline/exam sample file for Excel, Word, or PowerPoint."""
+    from fastapi.responses import FileResponse
+    a = (app or "").strip().lower()
+    it = (item or "").strip().lower()
+    app_map = _SAMPLE_BUNDLE_FILES.get(a)
+    if not app_map or it not in app_map:
+        raise HTTPException(404, "Không tìm thấy file mẫu yêu cầu.")
+    fname, media_type = app_map[it]
+    fpath = _SAMPLE_BUNDLE_ROOT / a / fname
+    if not fpath.exists():
+        raise HTTPException(404, "File mẫu chưa sẵn sàng trên máy chủ.")
+    return FileResponse(path=str(fpath), media_type=media_type, filename=f"{a}-{fname}")
 
 
 @router.get("/prompt")
@@ -957,8 +1062,18 @@ async def audit_starter_and_solved_pair(
         and starter_earned == 0
         and solved_earned >= solved_max
     )
+    exam_hash = _exam_audit_hash(exam_obj)
+    audit_token = ""
+    if passed:
+        from auth import issue_token
+        audit_token = issue_token(
+            {"typ": "exam_audit", "examHash": exam_hash, "uid": _uid(user), "ok": True},
+            ttl_seconds=6 * 3600,
+        )
     return {
         "ok": passed,
+        "examHash": exam_hash,
+        "auditToken": audit_token,
         "graderUnavailable": grader_unavailable,
         "starterScore": starter_earned,
         "starterMax": starter_max,

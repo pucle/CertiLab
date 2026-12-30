@@ -1,0 +1,26 @@
+Tiêu đề: Đề mẫu Excel — Báo cáo doanh số Q1
+Môn: excel
+Thời lượng: 20
+Mốc đạt: 700
+Thập phân: .
+Ngày: dd/mm
+
+Project: Báo cáo doanh số Q1
+File gốc: starter.xlsx
+File đáp án: solved.xlsx
+
+Câu: Tại sheet 'Sales Q1', ô D2, viết công thức SUM tính tổng B2:C2.
+Loại kiểm tra: formulaUses
+Sheet: Sales Q1
+Ô: D2
+Chấp nhận: SUM(
+Điểm: 5
+Gợi ý: Dùng hàm =SUM(B2:C2)
+
+Câu: Tại sheet 'Sales Q1', ô D4, viết công thức SUM tính tổng D2:D3.
+Loại kiểm tra: formulaUses
+Sheet: Sales Q1
+Ô: D4
+Chấp nhận: SUM(
+Điểm: 5
+Gợi ý: Dùng hàm =SUM(D2:D3)
