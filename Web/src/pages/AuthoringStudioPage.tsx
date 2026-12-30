@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { apiFetch, UserInfo } from '../api/client';
 import { HelpTip } from '../components/HelpTutorial';
 import { StrictAuthoringPanel } from '../components/authoring/StrictAuthoringPanel';
+import { PublishToClassPanel } from '../components/authoring/PublishToClassPanel';
 
 type SubjectApp = 'excel' | 'word' | 'powerpoint';
 type StudioTab = 'strict' | 'exams' | 'recorder' | 'compose' | 'analysis' | 'inbox';
@@ -511,6 +512,18 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
               </div>
             )}
           </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <PublishToClassPanel
+              app={selectedApp}
+              accentColor={cfg.color}
+              examTitle={title}
+              examDoc={composedExam}
+              onPublished={(info) => {
+                setMsg(`Đã xuất bản & giao đề v${info.version} (examSetId: ${info.examSetId}).`);
+                loadExams(selectedApp);
+              }}
+            />
+          </div>
         </div>
       )}
 
@@ -570,6 +583,18 @@ export function AuthoringStudioPage({ user }: { user: UserInfo }) {
                 {JSON.stringify(variantPreview, null, 2)}
               </pre>
             )}
+          </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <PublishToClassPanel
+              app={selectedApp}
+              accentColor={cfg.color}
+              examTitle={title}
+              examDoc={composedExam}
+              onPublished={(info) => {
+                setMsg(`Đã xuất bản & giao đề v${info.version} (examSetId: ${info.examSetId}).`);
+                loadExams(selectedApp);
+              }}
+            />
           </div>
         </div>
       )}
