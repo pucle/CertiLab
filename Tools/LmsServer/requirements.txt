@@ -1,7 +1,7 @@
 # Pinned from verified Python 3.11 runtime (no major upgrades; verify against Render container build on deploy)
 fastapi==0.115.14
 uvicorn[standard]==0.40.0
-python-multipart==0.0.22
+python-multipart==0.0.37
 httpx==0.28.1
 PyJWT==2.11.0
 websockets==16.0
