@@ -15,6 +15,7 @@ COPY Tools/LmsServer/requirements.txt /app/requirements.txt
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r /app/requirements.txt
 
 COPY Tools/LmsServer/ /app/
+COPY Core/CheckSpecs.cs /app/Core/CheckSpecs.cs
 COPY AddIn/Exams/Samples/ /app/samples/
 COPY VERSION /app/VERSION
 ENV PATH="/opt/venv/bin:$PATH" \

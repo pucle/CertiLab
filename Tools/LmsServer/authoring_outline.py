@@ -34,7 +34,9 @@ _STR_LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 def _find_check_specs_path() -> Path | None:
     here = Path(__file__).resolve()
     for p in (
+        here.parent / "Core" / "CheckSpecs.cs",
         here.parent.parent.parent / "Core" / "CheckSpecs.cs",
+        Path("/app/Core/CheckSpecs.cs"),
         Path("Core/CheckSpecs.cs"),
     ):
         if p.exists():
@@ -70,25 +72,28 @@ def get_check_catalog(include_unverified: bool = True) -> dict[str, Any]:
     global _CHECK_SPECS_CACHE
     if _CHECK_SPECS_CACHE is None:
         path = _find_check_specs_path()
+        if path is None or not path.exists():
+            raise RuntimeError(
+                "Thiếu Core/CheckSpecs.cs trên máy chủ — không thể nạp danh mục kiểu kiểm tra (không trả danh sách rỗng)."
+            )
         specs: list[dict[str, Any]] = []
-        if path and path.exists():
-            src = path.read_text(encoding="utf-8")
-            for m in _SPEC_RE.finditer(src):
-                ctype = m.group("type")
-                label = m.group("label")
-                fields = _STR_LIT_RE.findall(m.group("fields") or "")
-                required = _STR_LIT_RE.findall(m.group("req") or "")
-                help_parts = _STR_LIT_RE.findall(m.group("help") or "")
-                help_text = "".join(help_parts).replace('\\"', '"')
-                specs.append({
-                    "type": ctype,
-                    "app": _infer_app_for_check(ctype),
-                    "label": label,
-                    "fields": fields,
-                    "required": required,
-                    "help": help_text,
-                    "verifiedPair": ctype in VERIFIED_AUTHORING_CHECKS,
-                })
+        src = path.read_text(encoding="utf-8")
+        for m in _SPEC_RE.finditer(src):
+            ctype = m.group("type")
+            label = m.group("label")
+            fields = _STR_LIT_RE.findall(m.group("fields") or "")
+            required = _STR_LIT_RE.findall(m.group("req") or "")
+            help_parts = _STR_LIT_RE.findall(m.group("help") or "")
+            help_text = "".join(help_parts).replace('\\"', '"')
+            specs.append({
+                "type": ctype,
+                "app": _infer_app_for_check(ctype),
+                "label": label,
+                "fields": fields,
+                "required": required,
+                "help": help_text,
+                "verifiedPair": ctype in VERIFIED_AUTHORING_CHECKS,
+            })
         by_type = {s["type"]: s for s in specs}
         by_app = {
             "excel": [s for s in specs if s["app"] == "excel"],
