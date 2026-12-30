@@ -1,12 +1,19 @@
-# MosPractice — Nền tảng luyện thi MOS 3 môn (Excel MO-210, Word MO-110, PowerPoint MO-310)
+# CertiLab — Nền tảng luyện thi MOS 3 môn (Word MO-110, Excel MO-210, PowerPoint MO-310)
 
-> **Miễn trừ thương hiệu (Trademark Disclaimer):** MosPractice là nền tảng giáo dục độc lập, **không liên kết, không được tài trợ hay chứng nhận bởi Microsoft Corporation hoặc GMetrix**. Microsoft, Microsoft 365, Office, Excel, Word, PowerPoint và MOS là nhãn hiệu đã đăng ký của các chủ sở hữu tương ứng.
+> **Phiên bản hiện tại:** `v2.0.0` (tên cũ: `MosPractice` / `ExcelPractice` — giữ tương thích ngược hoàn toàn với giao thức `mospractice://`, đuôi tệp `.mospractice`/`.expractice`, assembly `MosPractice.*` và `mospractice-cli`). Chi tiết lộ trình chuyển đổi thương hiệu: [`docs/BRAND_MIGRATION.md`](docs/BRAND_MIGRATION.md).
+>
+> **Miễn trừ thương hiệu (Trademark Disclaimer):** CertiLab là nền tảng giáo dục độc lập, **không liên kết, không được tài trợ hay chứng nhận bởi Microsoft Corporation hoặc GMetrix**. Microsoft, Microsoft 365, Office, Excel, Word, PowerPoint và MOS là nhãn hiệu đã đăng ký của các chủ sở hữu tương ứng.
 
-Nền tảng hỗ trợ luyện thi thực hành trực tiếp trên **Excel, Word và PowerPoint**, chấm điểm OOXML tự động trên thang 1000, có hai chế độ Training và Testing (50 phút), công cụ soạn đề (Authoring Studio) và đấu trường MOS Practice Live.
+Nền tảng hỗ trợ luyện thi thực hành trực tiếp trên **Word (MO-110), Excel (MO-210) và PowerPoint (MO-310)**, chấm điểm OOXML tự động độc lập trên thang 1000, có hai chế độ Training và Testing (50 phút), chế độ Bài tập lớp, **Authoring Studio (Zero-AI)** kèm kiểm định file cặp trên server và **đấu trường Live Quiz realtime** (6 chế độ chơi).
 
-> **Mới (GĐ1 → GĐ6):** Dự án đã được mở rộng thành hệ thống **Web LMS + Thi đấu Realtime kiểu Kahoot/Quizizz/Blooket** (6 chế độ chơi, 5 loại Quiz + Thực hành Excel chấm trên server bằng `excelpractice-cli`, Avatar mở khóa, âm thanh Web Audio, pháo giấy Top 3, huy hiệu, báo cáo giáo viên, Docker Render + Vercel).
-> - Xem tổng quan tính năng, lệnh chạy local & hướng dẫn sử dụng: **[Mục 9: Hệ thống Web LMS & Thi đấu Realtime (GĐ1 → GĐ6)](#9-hệ-thống-web-lms--thi-đấu-realtime-gđ1--gđ6)**
+> **Điểm mới nổi bật (v2.0.0):**
+> - **Thương hiệu & bộ cài CertiLab:** trình cài đặt Windows **Inno Setup** (`CertiLab-Setup.exe`, icon đa độ phân giải `certilab.ico`, không cần quyền admin, đăng ký sẵn Excel `CertiLab.xll` & protocol `certilab://` + `mospractice://`), tự động kiểm tra & nhắc cập nhật khi khởi động.
+> - **Ứng dụng Desktop & Excel Add-in đồng bộ:** hộp thoại **Tổng quan bài thi (`ExamSummaryDialog`)** dùng chung, theo dõi tiến độ `ExamProgressTracker`, nút đổi ngôn ngữ **VI/EN** trên dock, khóa bài sau khi nộp và tự quay về Trang chủ, thoát sạch tiến trình và ghi log lỗi toàn cục (`crash.log`).
+> - **Authoring Studio (Zero-AI) & Phân phối bài tập:** 3 cách soạn đề không dùng AI (Form / Outline / Prompt), **catalog hợp nhất 86 phép chấm** (31 phép đã kiểm chứng cặp file starter/solved), kiểm định **per-project `audit-pair`** ràng buộc SHA-256 trước khi xuất bản, lưu trữ **starter assets có phiên bản** (migration `015`), và giao diện từng bước **`PublishToClassPanel`** (audit → upload starter → publish sang Exam Set).
+> - **Web LMS & Thi đấu Realtime:** trang hướng dẫn **6 chế độ chơi (`QuizModesPage`)**, OAuth/Onboarding, Tự học (`SelfStudyPage`), Cộng đồng (`CommunityPage`), phân tích theo mục tiêu MOS cho học viên & giáo viên, và 15 lệnh CLI dùng chung (`mospractice-cli`).
+> - Xem tổng quan hệ thống Web LMS & Realtime: **[Mục 9: Hệ thống Web LMS & Thi đấu Realtime (GĐ1 → GĐ6 & v2.0)](#9-hệ-thống-web-lms--thi-đấu-realtime-gđ1--gđ6)**
 > - Xem hướng dẫn triển khai chi tiết từng bước lên Production: **[Mục 10: HƯỚNG DẪN TRIỂN KHAI PRODUCTION CHI TIẾT (TỪNG BƯỚC)](#10-hướng-dẫn-triển-khai-production-chi-tiết-từng-bước)**
+> - Mục lục toàn bộ tài liệu kỹ thuật: **[`docs/INDEX.md`](docs/INDEX.md)**
 
 ---------------------------------------------------------------------------------------------------
 
@@ -390,15 +397,16 @@ cần được xác nhận thêm trên máy bạn bằng bộ kiểm thử trên
 
 ### 9.1. Kiến trúc tổng thể & cấu trúc thư mục
 
-Hệ thống dùng chung **một lõi dữ liệu** và **một lõi chấm điểm OOXML (`ExamEngine.Core` / `excelpractice-cli`)**, giữ nguyên hoàn toàn các tính năng Practice / Test / Bài tập cũ:
+Hệ thống dùng chung **một lõi dữ liệu** và **một lõi chấm điểm OOXML (`ExamEngine.Core` / `mospractice-cli`)**, giữ nguyên toàn bộ tính năng Practice / Test / Bài tập cũ:
 
 | Thành phần | Thư mục / File chính | Công nghệ & Vai trò |
 |---|---|---|
-| **Core & CLI Grader** | `Core/`, `Tools/GradeCli/Program.cs` | C# `.NET 8.0` (0 NuGet phụ thuộc). Chạy đa nền tảng Windows/Linux không cần Excel. Có thêm lệnh `grade-task` (chấm 1 câu thực hành Live Game trả tiêu chí từng phần) và `grade --json` (trả thêm chi tiết từng task). `Core/LmsExamClient.cs` & `Core/LiveClient.cs` kết nối HTTP/WebSocket. |
-| **Excel Add-in** | `AddIn/` (`AddIn.cs`, `ExamPane.cs`, `Session.cs`, `LmsFlow.cs`, `LiveSession.cs`, `LivePaneControl.cs`) | Excel-DNA `.xll` + WinForms trên **Windows Excel Desktop**. Bổ sung thu thập Họ tên + MSSV + theo dõi mất focus + đẩy kết quả về server ở chế độ **Test (Thi)**, và chế độ **Thi đấu (PIN)** dock phải `370px`. |
-| **Backend & WebSocket** | `Tools/LmsServer/` (`server.py`, `db.py`, `migrate.py`, `storage.py`, `auth.py`, `lms_routes.py`, `live_engine.py`, `live_routes.py`, `live_analytics.py`, `scoring.py`, `quiz_grader.py`, `game_modes/`) | Python **FastAPI + Uvicorn WebSockets**. Hỗ trợ SQLite (local) / PostgreSQL (production), lưu file Local / S3-compatible (`boto3`), gọi `excelpractice-cli` chấm bài thực hành trên server. |
-| **Web LMS & Arena** | `Web/` (`src/pages/*`, `src/components/*`, `src/api/*`, `src/utils/sound.ts`) | React 18 + Vite + TypeScript. Deploy tĩnh lên **Vercel**, tự đánh thức server Render qua `/healthz`, auto-reconnect WebSocket. |
-| **Installer & Deploy** | `Installer/`, `Tools/LmsServer/Dockerfile`, `render.yaml`, `Web/vercel.json`, `docs/DEPLOY_AND_INSTALL.md` | Đóng gói `.zip` 1-click cho học viên (`Install.cmd`), Blueprint Render Docker + Postgres và Vercel SPA. |
+| **Core & CLI Grader** | `Core/`, `Shared/`, `Tools/GradeCli/Program.cs` | C# `.NET 8.0` (0 NuGet phụ thuộc). Chạy đa nền tảng Windows/Linux không cần Excel. Hỗ trợ chấm 3 môn (Word/Excel/PowerPoint), catalog 86 phép chấm (`Core/CheckSpecs.cs`), `ExamProgressTracker`, `ExamSummaryDialog` dùng chung và **15 lệnh CLI** (`grade`, `grade-task`, `grade-folder`, `make-submission`, `pack`, `verify`, `keygen`, `csv-export`, `csv-import`, `print`, `build-workbook`, `build-spec`, `validate`, `diff-suggest`, `seed-variant`). |
+| **Desktop App & Installer** | `Desktop/MosPractice.Desktop/`, `Desktop/MosPractice.Setup/`, `Installer/CertiLab.iss` | WinForms + WebView2 (`CertiLab`), dock bài thi đồng bộ cho Word/Excel/PowerPoint, `CertiLabWebHomeForm` tự kiểm tra cập nhật, `ExamSummaryDialog`, đổi ngôn ngữ VI/EN, khóa bài sau khi nộp & quay về Trang chủ, log lỗi toàn cục (`crash.log`), trình cài Inno Setup `CertiLab-Setup.exe`. |
+| **Excel Add-in** | `AddIn/` (`AddIn.cs`, `ExamPane.cs`, `Session.cs`, `LmsFlow.cs`, `LiveSession.cs`, `LivePaneControl.cs`) | Excel-DNA `.xll` (`CertiLab.xll`) + WinForms trên **Windows Excel Desktop**. Tích hợp `ExamSummaryDialog`, theo dõi mất focus, nộp bài về server và chế độ **Thi đấu (PIN)** dock phải `370px`. |
+| **Backend & WebSocket** | `Tools/LmsServer/` (`server.py`, `db.py`, `migrate.py`, `storage.py`, `auth.py`, `lms_routes.py`, `authoring_routes.py`, `authoring_outline.py`, `live_engine.py`, `live_routes.py`, `live_analytics.py`, `self_study_routes.py`, `community_routes.py`, `auth_oauth_routes.py`, `addin_routes.py`, `attempts_routes.py`, `session_package_routes.py`, `student_analytics_routes.py`, `teacher_analytics_routes.py`, `ops_routes.py`, `game_modes/`) | Python **FastAPI + Uvicorn WebSockets**. Migrations `001` → `015` (SQLite local / PostgreSQL Neon production), lưu file Local / S3-compatible (Backblaze B2), Authoring Studio zero-AI kèm `audit-pair` & versioned starter assets, gọi `mospractice-cli` chấm bài thực hành trên server. |
+| **Web LMS & Arena** | `Web/` (`src/pages/*`, `src/components/*`, `src/api/*`, `src/utils/sound.ts`) | React 18 + Vite + TypeScript. Deploy tĩnh lên **Vercel**. Các trang chính: `LandingPage`, `LoginPage`, `AppLoginPage`, `OnboardingPage`, `HomePage`, `ClassesPage`, `QuestionsPage`, `ExamSetsPage`, `ReportsPage`, `StudentPortalPage`, `SelfStudyPage`, `CommunityPage`, `AuthoringStudioPage`, `QuizModesPage`, `LiveHostPage`, `LivePlayPage`, `AttemptReportPage`, `AddinPage`, `OfficeAddinPane`, `ProfilePage`, `DesignSystemPage`. |
+| **Installer & Deploy** | `Installer/`, `Tools/LmsServer/Dockerfile`, `render.yaml`, `Web/vercel.json`, `docs/DEPLOY_AND_INSTALL.md` | Bộ cài Inno Setup `CertiLab-Setup.exe`, gói `.zip` 1-click (`Install.cmd`), Blueprint Render Docker + Postgres và Vercel SPA. |
 
 ---
 
@@ -449,8 +457,19 @@ Hệ thống dùng chung **một lõi dữ liệu** và **một lõi chấm đi�
 - **Chống gian lận nâng cao:** `UNIQUE(room_id, player_id, question_index)` chống nộp trùng, rate limit spam nộp bài (`429`), kiểm tra chữ ký ZIP/OOXML và worksheet mục tiêu của `.xlsx` trước khi chấm (`verify_xlsx_workbook`), không gửi đáp án trước khi khóa câu, token phòng ngắn hạn.
 
 #### GĐ6 — Triển khai Production & Kiểm thử tải
-- **Docker đa tầng Render** (`Tools/LmsServer/Dockerfile`) + `render.yaml` + **Vercel** (`Web/vercel.json`) + `wakeServerWithRetry` đánh thức Render gói Free.
-- **Kiểm thử tải 40 người chơi đồng thời** (`Tools/LmsServer/tests/load_test.py`) qua HTTP + WebSocket thật.
+- **Docker đa tầng Render** (`Tools/LmsServer/Dockerfile`) + `render.yaml` + **Vercel** (`Web/vercel.json`) + `wakeServerWithRetry` đánh thức Render gói Free. Dockerfile copy `Core/CheckSpecs.cs` vào runtime image (fail loudly nếu thiếu) để phục vụ catalog thống nhất và `audit-pair`.
+- **Kiểm thử tải 40 người chơi đồng thời** (`Tools/LmsServer/load_test.py` / `tests/`) qua HTTP + WebSocket thật.
+
+#### Mở rộng v2.0 — Authoring Studio (Zero-AI), Desktop App & Nền tảng 3 môn MOS
+- **Authoring Studio không dùng AI (`AuthoringStudioPage`, `StrictAuthoringPanel`, `authoring_outline.py`):** soạn đề bằng **Form**, **Outline** hoặc **Prompt** có cấu trúc, kèm **sample bundles** cho cả Word, Excel, PowerPoint (`Tools/LmsServer/authoring_samples/`).
+- **Cổng kiểm định server & phát hành lớp (`PublishToClassPanel`, `authoring_routes.py`):**
+  - Catalog hợp nhất **86 phép chấm** (`Core/CheckSpecs.cs`), **31 phép đã kiểm chứng cặp file starter/solved**.
+  - Kiểm định **`POST /api/authoring/audit-pair`** theo từng project (per-project) ràng buộc **`starter_sha256`** và bắt buộc mọi project đều đã audit trước khi xuất bản.
+  - Lưu trữ **starter assets có phiên bản** (migration `015_authoring_starter_assets`) qua `upload-starter` & tải về qua `/exams/{exam_id}/projects/{project_id}/starter`.
+  - Cầu nối xuất bản **`publish-to-exam-set`** tích hợp sẵn trong UI từng bước **`PublishToClassPanel`**.
+- **Nền tảng MOS 3 môn & Cộng đồng:** phân loại mục tiêu theo môn (`013_subject_classification`), tự học (`SelfStudyPage`, `006_self_study`), cộng đồng (`CommunityPage`, `010_community_privacy`), đăng nhập OAuth & Onboarding (`008_auth_oauth_onboarding`), idempotency keys (`014_idempotency_keys`), bảng điều khiển học viên & giáo viên (`StudentMosDashboard`, `TeacherMosAnalytics`).
+- **Ứng dụng Desktop & Add-in hoàn thiện:** `ExamSummaryDialog` + `ExamProgressTracker` dùng chung, nút VI/EN trên dock, tự động kiểm tra cập nhật trên `CertiLabWebHomeForm`, khóa bài sau khi nộp & quay về Trang chủ, thoát sạch và ghi `crash.log` toàn cục.
+- **Đấu trường 6 chế độ chơi:** bổ sung trang hướng dẫn **`QuizModesPage`** chi tiết cách chơi & lưu ý an toàn cho cả 6 chế độ.
 
 ---
 
