@@ -93,6 +93,20 @@ jobs:
           Copy-Item $zip $legacyZip -Force
           Copy-Item "$zip.sha256" "$legacyZip.sha256" -Force
 
+      - name: Sinh manifest cập nhật nhanh (update-files.json + CertiLab-AppPatch.zip)
+        shell: pwsh
+        run: |
+          $stageDir = if (Test-Path "Release/_inno_stage") { "Release/_inno_stage" } else { "Release/App" }
+          if (Test-Path $stageDir) {
+            ./Installer/Generate-UpdateManifest.ps1 `
+              -SourceDir $stageDir `
+              -OutDir "Release" `
+              -FullInstallerPath "Release/CertiLab-Setup.exe" `
+              -BaseDownloadUrl "https://github.com/${{ github.repository }}/releases/download/addin-latest"
+          } else {
+            Write-Host "::warning::Không tìm thấy thư mục stage để sinh update-files.json"
+          }
+
       - name: Upload artifact gói cài đặt để kiểm thử (không tạo/ghi đè Release)
         uses: actions/upload-artifact@v4
         with:
@@ -102,6 +116,9 @@ jobs:
           path: |
             Release/CertiLab-Setup.exe
             Release/CertiLab-Setup.exe.sha256
+            Release/CertiLab-AppPatch.zip
+            Release/CertiLab-AppPatch.zip.sha256
+            Release/update-files.json
             Release/MosPractice-Setup.exe
             Release/MosPractice-Setup.exe.sha256
             Release/MosPractice-Student-base.zip
@@ -145,6 +162,9 @@ jobs:
             "Release/ExcelPractice-Student-base.zip.sha256",
             "Release/CertiLab-Setup.exe",
             "Release/CertiLab-Setup.exe.sha256",
+            "Release/CertiLab-AppPatch.zip",
+            "Release/CertiLab-AppPatch.zip.sha256",
+            "Release/update-files.json",
             "Release/MosPractice-Setup.exe",
             "Release/MosPractice-Setup.exe.sha256",
             "Release/MosPractice-Desktop-win-x64.zip",

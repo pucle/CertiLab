@@ -27,7 +27,10 @@ public sealed record UpdateManifestInfo(
     string SetupSha256,
     long Size,
     bool Required,
-    string Channel = "stable");
+    string Channel = "stable",
+    string DeltaManifestUrl = "",
+    string PatchArchiveUrl = "",
+    string PatchArchiveSha256 = "");
 
 /// <summary>
 /// Single-source-of-truth 4-part SemVer Update Service:
@@ -202,7 +205,10 @@ public static class UpdateService
                 SetupSha256: r.TryGetProperty("setupSha256", out var ssh) ? ssh.GetString() ?? "" : "",
                 Size: r.TryGetProperty("size", out var sz) && sz.TryGetInt64(out var l) ? l : 0,
                 Required: required,
-                Channel: r.TryGetProperty("channel", out var ch) ? ch.GetString() ?? "stable" : "stable");
+                Channel: r.TryGetProperty("channel", out var ch) ? ch.GetString() ?? "stable" : "stable",
+                DeltaManifestUrl: r.TryGetProperty("deltaManifestUrl", out var dm) ? dm.GetString() ?? "" : "",
+                PatchArchiveUrl: r.TryGetProperty("patchArchiveUrl", out var pa) ? pa.GetString() ?? "" : "",
+                PatchArchiveSha256: r.TryGetProperty("patchArchiveSha256", out var ps) ? ps.GetString() ?? "" : "");
             bool newer = IsNewer(info.LatestVersion, CurrentVersion);
             var res = new UpdateCheckResult(newer ? UpdateCheckStatus.UpdateAvailable : UpdateCheckStatus.UpToDate, info, url, DateTime.Now, "", (int)resp.StatusCode);
             LastCheckResult = res;

@@ -57,6 +57,7 @@ public sealed class CertiLabWebHomeForm : Form
 
         Shown += async (_, _) =>
         {
+            DeltaUpdater.TryApplyPendingXllOnStartup();
             ApiClient.Shared.WakeStatusChanged += OnWakeStatusChanged;
             ApiClient.Shared.PendingQueueChanged += OnPendingQueueChanged;
             await InitWebViewAsync();
@@ -305,6 +306,16 @@ public sealed class CertiLabWebHomeForm : Form
         SendUpdateUi(true, "Đang tải 0%...", busy: true, required: info.Required);
         try
         {
+            var deltaStatus = new Progress<string>(msg =>
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    SendUpdateUi(true, msg, busy: true, required: info.Required);
+            });
+            if (await DeltaUpdater.TryStartDeltaUpdateAsync(info, deltaStatus))
+            {
+                BeginInvoke(Close);
+                return;
+            }
             var prog = new Progress<int>(pct =>
             {
                 if (!IsDisposed && IsHandleCreated)

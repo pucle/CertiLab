@@ -1330,6 +1330,7 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         var cur = UpdateService.CurrentVersion;
         if (!UpdateService.IsNewer(_postUpdateVerifyVersion, cur))
         {
+            DeltaUpdater.MarkUpdateVerified(cur);
             UpdateService.LogUpdate($"Post-update verification PASSED: running v{cur} (expected >= v{_postUpdateVerifyVersion})");
             _lblInlineFeedback.Text = $"✓ Đã cập nhật thành công lên v{cur}!";
             _tray?.ShowBalloonTip(4000, "CertiLab đã cập nhật", $"Bạn đang sử dụng phiên bản mới nhất v{cur}.", ToolTipIcon.Info);
@@ -1462,6 +1463,15 @@ public sealed class BottomExamBarForm : Form, IDockBridgeHost
         _btnUpdate.Text = "Đang tải 0%...";
         try
         {
+            var deltaStatus = new Progress<string>(msg =>
+            {
+                if (IsHandleCreated && !IsDisposed) _btnUpdate.Text = msg;
+            });
+            if (await DeltaUpdater.TryStartDeltaUpdateAsync(info, deltaStatus))
+            {
+                BeginInvoke(Close);
+                return;
+            }
             var prog = new Progress<int>(pct =>
             {
                 if (IsHandleCreated && !IsDisposed) _btnUpdate.Text = $"Đang tải {pct}%...";

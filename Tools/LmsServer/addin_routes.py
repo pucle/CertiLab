@@ -224,11 +224,16 @@ def _sync_from_github_direct(
     if not remote_sha:
         return None  # Không có file .sha256 công khai -> quay về nhánh API (hỗ trợ repo private)
 
-    setup_sha = _fetch_direct_sha256(c, repo, tag, "MosPractice-Setup.exe")
+    setup_sha = _fetch_direct_sha256(c, repo, tag, "CertiLab-Setup.exe") or _fetch_direct_sha256(c, repo, tag, "MosPractice-Setup.exe")
+    patch_sha = _fetch_direct_sha256(c, repo, tag, "CertiLab-AppPatch.zip")
     cur_sha = str(cur.get("sha256") or "").strip().lower()
     if not force and cur_sha == remote_sha:
-        if setup_sha and str(cur.get("setupSha256") or "") != setup_sha:
-            updated = {**cur, "setupSha256": setup_sha}
+        if (setup_sha and str(cur.get("setupSha256") or "") != setup_sha) or (patch_sha and str(cur.get("patchArchiveSha256") or "") != patch_sha):
+            updated = {**cur}
+            if setup_sha:
+                updated["setupSha256"] = setup_sha
+            if patch_sha:
+                updated["patchArchiveSha256"] = patch_sha
             _storage().put_bytes(META_KEY, json.dumps(updated, ensure_ascii=False).encode("utf-8"), "application/json")
             return updated
         return None
@@ -295,7 +300,8 @@ def sync_from_github(force: bool = False) -> dict[str, Any] | None:
             raise RuntimeError(f"Release '{tag}' chưa có file {ASSET_NAME}")
         if not force and cur.get("assetId") == asset["id"] and cur.get("assetUpdatedAt") == asset.get("updated_at"):
             return None
-        setup_sha = _fetch_direct_sha256(c, repo, tag, "MosPractice-Setup.exe")
+        setup_sha = _fetch_direct_sha256(c, repo, tag, "CertiLab-Setup.exe") or _fetch_direct_sha256(c, repo, tag, "MosPractice-Setup.exe")
+        patch_sha = _fetch_direct_sha256(c, repo, tag, "CertiLab-AppPatch.zip")
         with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
             tmp_path = Path(tf.name)
         try:
@@ -383,8 +389,20 @@ async def addin_update_manifest(request: Request):
     repo = (os.environ.get("ADDIN_GITHUB_REPO") or "").strip()
     tag = (os.environ.get("ADDIN_RELEASE_TAG") or "addin-latest").strip()
     setup_url = (
+        f"https://github.com/{repo}/releases/download/{tag}/CertiLab-Setup.exe"
+        if repo else f"{public_server_url(request)}/api/addin/download"
+    )
+    legacy_setup_url = (
         f"https://github.com/{repo}/releases/download/{tag}/MosPractice-Setup.exe"
         if repo else f"{public_server_url(request)}/api/addin/download"
+    )
+    delta_manifest_url = (
+        f"https://github.com/{repo}/releases/download/{tag}/update-files.json"
+        if repo else ""
+    )
+    patch_archive_url = (
+        f"https://github.com/{repo}/releases/download/{tag}/CertiLab-AppPatch.zip"
+        if repo else ""
     )
     mac_arm64_url = f"https://github.com/{repo}/releases/download/{tag}/MosPractice-macOS-arm64.tar.gz" if repo else ""
     mac_x64_url = f"https://github.com/{repo}/releases/download/{tag}/MosPractice-macOS-x64.tar.gz" if repo else ""
@@ -409,7 +427,11 @@ async def addin_update_manifest(request: Request):
         ],
         "downloadUrl": f"{public_server_url(request)}/api/addin/download",
         "setupExeUrl": setup_url,
+        "legacySetupExeUrl": legacy_setup_url,
         "setupSha256": str(meta.get("setupSha256") or ""),
+        "deltaManifestUrl": delta_manifest_url,
+        "patchArchiveUrl": patch_archive_url,
+        "patchArchiveSha256": str(meta.get("patchArchiveSha256") or ""),
         "channel": "stable",
         "macArm64Url": mac_arm64_url,
         "macX64Url": mac_x64_url,

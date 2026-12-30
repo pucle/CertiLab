@@ -194,12 +194,16 @@ npm run dev              # mặc định http://localhost:5173
 - **Build release tổng thể:** chạy `Installer\Build-Release.ps1` (hoặc workflow GitHub Actions `.github/workflows/build-addin.yml`).
 - **Hướng dẫn nhanh cho học viên:** [`Installer/README-HocVien.txt`](Installer/README-HocVien.txt).
 
-### Tự động cập nhật (Auto-Update)
-- `UpdateService` kiểm tra `/api/addin/update-manifest`, xác minh **SHA-256** trước khi chạy và ghi log tại `%LOCALAPPDATA%\CertiLab\logs\update.log`.
-- Cập nhật **im lặng tại chỗ** (giữ nguyên dữ liệu học tập và ngôn ngữ người dùng):
-  - `CertiLab-Setup.exe` (Inno Setup): chạy với `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=... --update-from <pid> <ver>`.
+### Tự động cập nhật nhanh & đầy đủ (Hybrid Delta + Full Installer Fallback)
+- **Kiểm tra & xác minh:** `UpdateService` gọi `/api/addin/update-manifest`, xác minh **SHA-256** mọi tệp tải về và ghi log tại `%LOCALAPPDATA%\CertiLab\logs\update.log`.
+- **Nhánh nhanh (Delta Updater — `DeltaUpdater.cs`):**
+  - CI (`Installer/Generate-UpdateManifest.ps1`) tự sinh **`update-files.json`** (SHA-256 & dung lượng từng tệp + `removedFiles[]`) và gói **`CertiLab-AppPatch.zip`** lên GitHub Release `addin-latest`.
+  - Khi có URL trực tiếp cho từng tệp, client **chỉ tải các tệp đổi `SHA-256`** (dùng khi tổng dung lượng đổi `< 60%` bộ cài full). Nếu dùng GitHub Releases (`CertiLab-AppPatch.zip`), client **chỉ giải nén đúng các tệp khác `SHA-256`** vào `%LOCALAPPDATA%\CertiLab\update-staging\<ver>\`.
+  - Helper ngoài thư mục `App/` (`update-helper.ps1`) chờ PID cha thoát, **sao lưu file cũ** vào `update-backup\<prevVer>\`, ghi đè nguyên tử, dọn `removedFiles[]`, tự động **hoàn nguyên (rollback)** nếu lỗi và mở lại app với `--home --post-update-verify <ver>`.
+  - Nếu **Excel đang mở**, tệp add-in `.xll` được để tạm tại `%LOCALAPPDATA%\CertiLab\pending-xll\` (gắn cờ `pending-excel-restart.flag`) và tự động áp dụng ở lần mở app kế tiếp khi Excel đã đóng.
+- **Nhánh dự phòng (Full Installer Fallback):** tự động chuyển sang bộ cài full chạy ngầm nếu thiếu `update-files.json`, cờ `requiresFullInstaller: true`, vượt ngưỡng `60%`, phiên bản quá cũ (`minDeltaVersion`), hoặc tải/verify delta thất bại:
+  - `CertiLab-Setup.exe` (Inno Setup): chạy với `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=... --update-from <pid> <ver>` (bỏ qua ghi đè ngôn ngữ người dùng).
   - `MosPractice-Setup.exe` (legacy): chạy với `--quiet --update-from <pid> <ver>`.
-- Sau khi cập nhật xong, ứng dụng tự mở lại với `--home --post-update-verify <ver>`.
 
 ### Triển khai Production (Render + Vercel + Neon + Backblaze B2)
 - **Backend:** Render Docker dùng [`Tools/LmsServer/Dockerfile`](Tools/LmsServer/Dockerfile) (kèm `.NET 8 Runtime`, `mospractice-cli` và `Core/CheckSpecs.cs`) và Blueprint [`render.yaml`](render.yaml).
