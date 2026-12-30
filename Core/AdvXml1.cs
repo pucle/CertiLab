@@ -15,7 +15,8 @@ internal static partial class Adv
     /// <summary>Value = "false" nghĩa là mong đợi KHÔNG có; còn lại là mong đợi có.</summary>
     static bool Want(CheckDef c) => !string.Equals(c.Value?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
     static bool Bool(bool actual, CheckDef c) => actual == Want(c);
-    static bool Same(string? a, string? b) => string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+    static bool Same(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(b) && string.Equals((a ?? "").Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>So văn bản: "~abc" = chứa abc; còn lại bằng nhau (không phân biệt hoa thường).</summary>
     static bool TextMatch(string? actual, string? expected)

@@ -114,12 +114,12 @@ public static class CheckSpecs
 
         // ---------- trang tính / in ấn / workbook ----------
         new("sheetProperty", "Thuộc tính worksheet (ẩn/hiện, tab color, zoom, độ rộng cột...)",
-            new[] { "Sheet", "Cell", "Property", "Value", "Tolerance" }, new[] { "Sheet", "Property" },
+            new[] { "Sheet", "Cell", "Property", "Value", "Tolerance" }, new[] { "Sheet", "Property", "Value" },
             "Cell chỉ dùng để chỉ cột/hàng (vd C1 -> cột C; A5 -> hàng 5). Property: state (visible|hidden|veryHidden), tabColor (RRGGBB), zoom, " +
             "view (normal|pageLayout|pageBreakPreview), showGridlines, showFormulas, columnWidth (số ký tự, sai số mặc định 0.5), rowHeight (pt), " +
             "columnHidden, rowHidden, columnOutline/rowOutline (cấp nhóm), protected, protectedRange, autoFilter, scenario...", SheetProps),
         new("pageSetup", "Page setup / in ấn / header-footer",
-            new[] { "Sheet", "Property", "Value", "Tolerance" }, new[] { "Sheet", "Property" },
+            new[] { "Sheet", "Property", "Value", "Tolerance" }, new[] { "Sheet", "Property", "Value" },
             "Property: orientation (portrait|landscape), paperSize (a4|letter|legal...), scale, fitToPage, fitToWidth/Height, marginPreset (normal|wide|narrow), " +
             "marginLeft..., centerHorizontally, printGridlines, printHeadings, printArea (vd A1:F20), printTitleRows (vd 1:3), printTitleColumns (vd A:B), " +
             "header/footer (Value = chữ có trong header/footer), pageNumber (có &P), rowBreaks...", PageProps),
